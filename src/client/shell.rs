@@ -188,12 +188,37 @@ fn status_icon(
         ) => "●",
         (StatusIndicatorStyle::Dots, AgentStatus::Idle) => "○",
         (StatusIndicatorStyle::Dots, AgentStatus::Unknown) => "·",
-        (StatusIndicatorStyle::Symbols, AgentStatus::Blocked) => "×",
+        (StatusIndicatorStyle::Spinner, AgentStatus::Working) => {
+            STATUS_SPINNER_FRAMES[STATUS_SPINNER_FRAME.load(std::sync::atomic::Ordering::Relaxed)
+                % STATUS_SPINNER_FRAMES.len()]
+        }
         (StatusIndicatorStyle::Symbols, AgentStatus::Working) => "◐",
-        (StatusIndicatorStyle::Symbols, AgentStatus::Done) => "✓",
-        (StatusIndicatorStyle::Symbols, AgentStatus::Idle) => "○",
-        (StatusIndicatorStyle::Symbols, AgentStatus::Unknown) => "·",
+        (StatusIndicatorStyle::Symbols | StatusIndicatorStyle::Spinner, AgentStatus::Blocked) => {
+            "×"
+        }
+        (StatusIndicatorStyle::Symbols | StatusIndicatorStyle::Spinner, AgentStatus::Done) => "✓",
+        (StatusIndicatorStyle::Symbols | StatusIndicatorStyle::Spinner, AgentStatus::Idle) => "○",
+        (StatusIndicatorStyle::Symbols | StatusIndicatorStyle::Spinner, AgentStatus::Unknown) => {
+            "·"
+        }
     }
+}
+
+/// Braille frames drawn for working agents with `status_indicators = "spinner"`.
+const STATUS_SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+/// Time each spinner frame stays on screen.
+const STATUS_SPINNER_FRAME_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
+/// Frame currently drawn by every working-status spinner, advanced by the client timer.
+static STATUS_SPINNER_FRAME: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+/// Start of the spinner clock, fixed at the first frame request.
+static STATUS_SPINNER_EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+fn status_spinner_frame_at(now: std::time::Instant) -> usize {
+    let epoch = *STATUS_SPINNER_EPOCH.get_or_init(|| now);
+    let elapsed = now.saturating_duration_since(epoch).as_millis();
+    let frame = elapsed / STATUS_SPINNER_FRAME_INTERVAL.as_millis();
+    (frame % STATUS_SPINNER_FRAMES.len() as u128) as usize
 }
 
 fn status_dot(status: crate::api::schema::AgentStatus) -> &'static str {

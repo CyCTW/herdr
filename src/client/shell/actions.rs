@@ -926,7 +926,24 @@ impl ClientShellState {
                     .iter()
                     .any(|(_, visible_pane_id)| visible_pane_id == &pane_id)
                 {
-                    self.agent_scroll = next.min(self.hits.agent_max_scroll);
+                    let statuses = agents
+                        .iter()
+                        .map(|pane_id| {
+                            snapshot
+                                .agents
+                                .iter()
+                                .find(|agent| &agent.pane_id == pane_id)
+                                .map_or(crate::api::schema::AgentStatus::Unknown, |agent| {
+                                    agent.agent_status
+                                })
+                        })
+                        .collect::<Vec<_>>();
+                    let item = super::agent_sidebar::agent_item_index(
+                        &statuses,
+                        next,
+                        self.hits.agent_sections,
+                    );
+                    self.agent_scroll = item.min(self.hits.agent_max_scroll);
                 }
                 Some(Method::PaneFocus(PaneTarget { pane_id }))
             }

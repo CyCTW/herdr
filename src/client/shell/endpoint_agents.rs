@@ -62,16 +62,34 @@ pub(super) fn render_expanded(
         return;
     }
     let rows = agent_rows(endpoints, active_endpoint_id, config);
+    hits.agent_sections = super::agent_sidebar::agent_sections_shown(
+        config,
+        agent_view_label,
+        &rows,
+        |row| row.agent.rows.len(),
+        super::agent_sidebar::agent_body_height(area),
+    );
+    let items =
+        super::agent_sidebar::agent_list_items(&rows, hits.agent_sections, |row| row.agent.status);
     super::agent_sidebar::render_agent_list(
         buffer,
         area,
-        &rows,
+        &items,
         agent_view_label.map(|_| " no matching agents"),
         config,
         agent_scroll,
         hits,
-        |row| row.agent.rows.len(),
-        |buffer, rect, row, hits| {
+        |item| item.lines(|row| row.agent.rows.len()),
+        |buffer, rect, item, hits| {
+            let row = match item {
+                super::agent_sidebar::AgentListItem::Section { section, count } => {
+                    super::agent_sidebar::render_agent_section(
+                        buffer, rect, *section, *count, config,
+                    );
+                    return;
+                }
+                super::agent_sidebar::AgentListItem::Agent(row) => *row,
+            };
             super::agent_sidebar::render_agent_row(buffer, rect, &row.agent, config);
             if row.stale {
                 buffer.set_style(
@@ -98,17 +116,37 @@ impl ClientShellState {
             return;
         }
         let rows = agent_rows(&self.endpoints, &self.active_endpoint_id, &self.config);
-        let Some(target) = rows
-            .iter()
-            .position(|row| &row.endpoint_id == endpoint_id && row.agent.pane_id == pane_id)
-        else {
+        let items = super::agent_sidebar::agent_list_items(
+            &rows,
+            super::agent_sidebar::agent_sections_shown(
+                &self.config,
+                self.snapshot
+                    .as_deref()
+                    .and_then(|snapshot| snapshot.agent_view_label.as_deref()),
+                &rows,
+                |row| row.agent.rows.len(),
+                body_height,
+            ),
+            |row| row.agent.status,
+        );
+        let Some(target) = items.iter().position(|item| {
+            matches!(
+                item,
+                super::agent_sidebar::AgentListItem::Agent(row)
+                    if &row.endpoint_id == endpoint_id && row.agent.pane_id == pane_id
+            )
+        }) else {
             return;
         };
-        let heights = rows
+        let heights = items
             .iter()
-            .map(|row| row.agent.rows.len().max(1).min(u16::MAX as usize) as u16)
+            .map(|item| {
+                item.lines(|row| row.agent.rows.len())
+                    .max(1)
+                    .min(u16::MAX as usize) as u16
+            })
             .collect::<Vec<_>>();
-        let mut gaps = vec![self.config.agents.row_gap; rows.len()];
+        let mut gaps = vec![self.config.agents.row_gap; items.len()];
         if let Some(last) = gaps.last_mut() {
             *last = 0;
         }

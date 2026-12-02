@@ -337,7 +337,8 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # agent_panel_sort = "spaces"
 
 # Agent status indicators: "dots" preserves the compact color marks; "symbols" uses
-# distinct static glyphs for blocked, working, done, idle, and unknown states.
+# distinct static glyphs for blocked, working, done, idle, and unknown states; "spinner"
+# uses the same glyphs but animates the working state.
 # status_indicators = "dots"
 
 # Accent color for highlights, borders, and navigation UI.

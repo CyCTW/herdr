@@ -1682,3 +1682,177 @@ fn semantic_notifications_use_client_policy_and_stable_navigation_targets() {
     assert!(state.visible_notification.is_none());
     assert_eq!(state.pending_notifications.len(), 1);
 }
+
+#[test]
+fn spinner_status_indicator_animates_only_working_agents() {
+    use crate::config::StatusIndicatorStyle;
+    use std::time::{Duration, Instant};
+
+    let start = Instant::now();
+    let first = super::super::status_spinner_frame_at(start);
+    assert_eq!(
+        super::super::status_spinner_frame_at(start + super::super::STATUS_SPINNER_FRAME_INTERVAL),
+        (first + 1) % super::super::STATUS_SPINNER_FRAMES.len()
+    );
+
+    let mut projected = snapshot();
+    projected.agents = vec![ClientShellAgent {
+        pane_id: "pane_1".into(),
+        workspace_id: "ws_1".into(),
+        tab_id: "tab_1".into(),
+        name: Some("worker".into()),
+        display_agent: None,
+        agent: Some("claude".into()),
+        title: None,
+        terminal_title: None,
+        terminal_title_stripped: None,
+        agent_status: AgentStatus::Working,
+        state_change_seq: 1,
+        state_labels: Vec::new(),
+        tokens: Vec::new(),
+        focused: true,
+    }];
+
+    let mut config = Config::default();
+    config.ui.status_indicators = StatusIndicatorStyle::Symbols;
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    state.set_snapshot(Box::new(projected.clone()));
+    assert!(!state.tick_status_spinner(start));
+
+    state.config.status_indicators = StatusIndicatorStyle::Spinner;
+    let tick = start + Duration::from_secs(5);
+    state.tick_status_spinner(tick);
+    assert!(
+        !state.tick_status_spinner(tick),
+        "same frame must not repaint"
+    );
+    assert!(state.tick_status_spinner(tick + super::super::STATUS_SPINNER_FRAME_INTERVAL));
+    let frame =
+        super::super::status_spinner_frame_at(tick + super::super::STATUS_SPINNER_FRAME_INTERVAL);
+    assert_eq!(
+        super::super::status_icon(AgentStatus::Working, StatusIndicatorStyle::Spinner),
+        super::super::STATUS_SPINNER_FRAMES[frame]
+    );
+    assert_eq!(
+        super::super::status_icon(AgentStatus::Blocked, StatusIndicatorStyle::Spinner),
+        "×"
+    );
+    assert_eq!(
+        super::super::status_icon(AgentStatus::Done, StatusIndicatorStyle::Spinner),
+        "✓"
+    );
+
+    projected.agents[0].agent_status = AgentStatus::Idle;
+    projected.revision += 1;
+    state.set_snapshot(Box::new(projected));
+    assert!(!state.tick_status_spinner(tick + Duration::from_secs(1)));
+}
+
+#[test]
+fn priority_agent_panel_groups_agents_under_status_headings() {
+    fn worker(pane_id: &str, name: &str, status: AgentStatus, seq: u64) -> ClientShellAgent {
+        ClientShellAgent {
+            pane_id: pane_id.into(),
+            workspace_id: "ws_1".into(),
+            tab_id: "tab_1".into(),
+            name: Some(name.into()),
+            display_agent: None,
+            agent: Some("claude".into()),
+            title: None,
+            terminal_title: None,
+            terminal_title_stripped: None,
+            agent_status: status,
+            state_change_seq: seq,
+            state_labels: Vec::new(),
+            tokens: Vec::new(),
+            focused: false,
+        }
+    }
+
+    let mut projected = snapshot();
+    for pane_id in ["pane_2", "pane_3", "pane_4"] {
+        let mut pane = projected.panes[0].clone();
+        pane.pane_id = pane_id.into();
+        pane.focused = false;
+        projected.panes.push(pane);
+    }
+    projected.agents = vec![
+        worker("pane_1", "idle-one", AgentStatus::Idle, 1),
+        worker("pane_2", "busy-one", AgentStatus::Working, 2),
+        worker("pane_3", "idle-two", AgentStatus::Unknown, 3),
+        worker("pane_4", "busy-two", AgentStatus::Working, 4),
+    ];
+    let mut config = Config::default();
+    config.ui.agent_panel_sort = crate::config::AgentPanelSortConfig::Priority;
+    config.ui.sidebar.agents.rows = vec![vec![crate::config::AgentSidebarToken::Agent]];
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    state.set_snapshot(Box::new(projected.clone()));
+    state.set_pane_surface(surface());
+
+    let frame = state.compose(106, 40).expect("priority agent frame");
+    let lines = frame
+        .cells
+        .chunks(frame.width as usize)
+        .map(|row| {
+            row.iter()
+                .take(state.hits.agent_body.width as usize)
+                .map(|cell| cell.symbol.as_str())
+                .collect::<String>()
+        })
+        .skip(state.hits.agent_body.y as usize)
+        .take(6)
+        .map(|line| line.trim_end().to_owned())
+        .collect::<Vec<_>>();
+    assert!(state.hits.agent_sections);
+    assert_eq!(lines[0], " working 2", "lines: {lines:?}");
+    assert!(lines[1].contains("busy-two"), "lines: {lines:?}");
+    assert!(lines[2].contains("busy-one"), "lines: {lines:?}");
+    assert_eq!(lines[3], " idle 2", "lines: {lines:?}");
+    assert!(lines[4].contains("idle-one"), "lines: {lines:?}");
+    assert!(lines[5].contains("idle-two"), "lines: {lines:?}");
+    assert_eq!(
+        state
+            .hits
+            .agents
+            .iter()
+            .map(|(_, pane_id)| pane_id.as_str())
+            .collect::<Vec<_>>(),
+        ["pane_4", "pane_2", "pane_1", "pane_3"]
+    );
+
+    let statuses = [
+        AgentStatus::Working,
+        AgentStatus::Working,
+        AgentStatus::Idle,
+        AgentStatus::Unknown,
+    ];
+    assert_eq!(
+        super::super::agent_sidebar::agent_item_index(&statuses, 0, true),
+        1
+    );
+    assert_eq!(
+        super::super::agent_sidebar::agent_item_index(&statuses, 2, true),
+        4
+    );
+    assert_eq!(
+        super::super::agent_sidebar::agent_item_index(&statuses, 3, true),
+        5
+    );
+    assert_eq!(
+        super::super::agent_sidebar::agent_item_index(&statuses, 3, false),
+        3
+    );
+
+    state.config.agent_panel_sort = crate::config::AgentPanelSortConfig::Spaces;
+    state.compose(106, 40).expect("grouped agent frame");
+    assert!(!state.hits.agent_sections);
+    assert_eq!(
+        state
+            .hits
+            .agents
+            .iter()
+            .map(|(_, pane_id)| pane_id.as_str())
+            .collect::<Vec<_>>(),
+        ["pane_1", "pane_2", "pane_3", "pane_4"]
+    );
+}

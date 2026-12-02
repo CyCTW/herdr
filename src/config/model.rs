@@ -114,6 +114,7 @@ pub enum StatusIndicatorStyle {
     #[default]
     Dots,
     Symbols,
+    Spinner,
 }
 
 impl StatusIndicatorStyle {
@@ -121,6 +122,7 @@ impl StatusIndicatorStyle {
         match self {
             Self::Dots => "dots",
             Self::Symbols => "symbols",
+            Self::Spinner => "spinner",
         }
     }
 }
@@ -996,7 +998,7 @@ pub struct UiConfig {
     /// Retired setting that Herdr wrote before the workspace filter was removed.
     #[serde(rename = "agent_panel_scope")]
     _legacy_agent_panel_scope: Option<LegacyAgentPanelScopeConfig>,
-    /// Agent status indicator style. Saved values are "dots" or "symbols". Default: "dots".
+    /// Agent status indicator style. Saved values are "dots", "symbols" or "spinner". Default: "dots".
     pub status_indicators: StatusIndicatorStyle,
     /// Expanded sidebar row composition.
     pub sidebar: SidebarConfig,
@@ -1490,6 +1492,19 @@ status_indicators = "symbols"
         )
         .unwrap();
         assert_eq!(config.ui.status_indicators, StatusIndicatorStyle::Symbols);
+    }
+
+    #[test]
+    fn status_indicator_style_parses_and_names_spinner() {
+        let config: Config = toml::from_str(
+            r#"
+[ui]
+status_indicators = "spinner"
+"#,
+        )
+        .unwrap();
+        assert_eq!(config.ui.status_indicators, StatusIndicatorStyle::Spinner);
+        assert_eq!(StatusIndicatorStyle::Spinner.as_str(), "spinner");
     }
 
     #[test]

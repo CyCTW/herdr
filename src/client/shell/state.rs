@@ -99,6 +99,8 @@ pub(super) struct ShellHitMap {
     pub(super) agent_scrollbar: Rect,
     pub(super) agent_scroll_metrics: Option<crate::pane::ScrollMetrics>,
     pub(super) agent_max_scroll: usize,
+    /// Whether the last composed agent list showed status section headings.
+    pub(super) agent_sections: bool,
     pub(super) agent_sort_toggle: Rect,
     pub(super) sidebar_divider: Rect,
     pub(super) sidebar_section_divider: Rect,
@@ -1876,6 +1878,35 @@ impl ClientShellState {
             return true;
         }
         false
+    }
+
+    /// Advance the working-status spinner. Returns whether the visible frame changed.
+    ///
+    /// Repaints happen only while the spinner style is selected and some agent on a
+    /// known endpoint is working, so idle sessions keep their quiet redraw cadence.
+    pub(crate) fn tick_status_spinner(&mut self, now: std::time::Instant) -> bool {
+        if self.config.status_indicators != crate::config::StatusIndicatorStyle::Spinner {
+            return false;
+        }
+        let working = self
+            .snapshot
+            .iter()
+            .chain(
+                self.endpoints
+                    .iter()
+                    .filter_map(|endpoint| endpoint.snapshot.as_ref()),
+            )
+            .any(|snapshot| {
+                snapshot
+                    .agents
+                    .iter()
+                    .any(|agent| agent.agent_status == crate::api::schema::AgentStatus::Working)
+            });
+        if !working {
+            return false;
+        }
+        let frame = super::status_spinner_frame_at(now);
+        super::STATUS_SPINNER_FRAME.swap(frame, std::sync::atomic::Ordering::Relaxed) != frame
     }
 
     pub(crate) fn timer_delay(&self, now: std::time::Instant) -> std::time::Duration {

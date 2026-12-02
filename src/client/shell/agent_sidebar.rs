@@ -17,6 +17,161 @@ pub(super) struct AgentRow {
     pub(super) rows: Vec<Vec<crate::ui::ResolvedToken>>,
 }
 
+/// Status section of the priority-sorted agent list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AgentSection {
+    NeedsYou,
+    Done,
+    Working,
+    Idle,
+}
+
+impl AgentSection {
+    pub(super) fn of(status: crate::api::schema::AgentStatus) -> Self {
+        use crate::api::schema::AgentStatus;
+        match status {
+            AgentStatus::Blocked => Self::NeedsYou,
+            AgentStatus::Done => Self::Done,
+            AgentStatus::Working => Self::Working,
+            AgentStatus::Idle | AgentStatus::Unknown => Self::Idle,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::NeedsYou => "needs you",
+            Self::Done => "done",
+            Self::Working => "working",
+            Self::Idle => "idle",
+        }
+    }
+
+    fn status(self) -> crate::api::schema::AgentStatus {
+        use crate::api::schema::AgentStatus;
+        match self {
+            Self::NeedsYou => AgentStatus::Blocked,
+            Self::Done => AgentStatus::Done,
+            Self::Working => AgentStatus::Working,
+            Self::Idle => AgentStatus::Idle,
+        }
+    }
+}
+
+/// One entry of the expanded agent list: a status section heading or an agent row.
+pub(super) enum AgentListItem<'a, T> {
+    Section { section: AgentSection, count: usize },
+    Agent(&'a T),
+}
+
+impl<T> AgentListItem<'_, T> {
+    pub(super) fn lines(&self, agent_lines: impl Fn(&T) -> usize) -> usize {
+        match self {
+            Self::Section { .. } => 1,
+            Self::Agent(row) => agent_lines(row),
+        }
+    }
+}
+
+/// Whether the expanded agent list shows status section headings.
+///
+/// Sections follow the priority sort only; custom agent views own their order. A
+/// body too short for a heading and the tallest agent row keeps the plain list, so
+/// a heading never pushes its agents out of view.
+pub(super) fn agent_sections_shown<T>(
+    config: &ClientShellConfig,
+    agent_view_label: Option<&str>,
+    rows: &[T],
+    row_lines: impl Fn(&T) -> usize,
+    body_height: u16,
+) -> bool {
+    agent_view_label.is_none()
+        && config.agent_panel_sort == crate::config::AgentPanelSortConfig::Priority
+        && rows.iter().map(row_lines).max().unwrap_or(0).max(1) < usize::from(body_height)
+}
+
+/// Height of the scrollable agent list below the panel header.
+pub(super) fn agent_body_height(area: Rect) -> u16 {
+    area.height.saturating_sub(3)
+}
+
+/// Interleave a heading before each run of rows that share a status section.
+pub(super) fn agent_list_items<'a, T>(
+    rows: &'a [T],
+    sectioned: bool,
+    status: impl Fn(&T) -> crate::api::schema::AgentStatus,
+) -> Vec<AgentListItem<'a, T>> {
+    if !sectioned {
+        return rows.iter().map(AgentListItem::Agent).collect();
+    }
+    let mut items = Vec::with_capacity(rows.len() + 4);
+    let mut current: Option<(usize, AgentSection)> = None;
+    for row in rows {
+        let section = AgentSection::of(status(row));
+        match current {
+            Some((heading, active)) if active == section => {
+                if let AgentListItem::Section { count, .. } = &mut items[heading] {
+                    *count += 1;
+                }
+            }
+            _ => {
+                current = Some((items.len(), section));
+                items.push(AgentListItem::Section { section, count: 1 });
+            }
+        }
+        items.push(AgentListItem::Agent(row));
+    }
+    items
+}
+
+/// Position of the `agent_index`-th agent among list items, counting headings.
+pub(super) fn agent_item_index(
+    statuses: &[crate::api::schema::AgentStatus],
+    agent_index: usize,
+    sectioned: bool,
+) -> usize {
+    if !sectioned {
+        return agent_index;
+    }
+    let headings = statuses
+        .iter()
+        .take(agent_index.saturating_add(1))
+        .enumerate()
+        .filter(|(index, status)| {
+            *index == 0 || AgentSection::of(statuses[index - 1]) != AgentSection::of(**status)
+        })
+        .count();
+    agent_index + headings
+}
+
+pub(super) fn render_agent_section(
+    buffer: &mut Buffer,
+    rect: Rect,
+    section: AgentSection,
+    count: usize,
+    config: &ClientShellConfig,
+) {
+    let label = format!(" {}", section.label());
+    let label_width = display_width(&label).min(rect.width as usize) as u16;
+    put_text(
+        buffer,
+        rect.x,
+        rect.y,
+        rect.width,
+        &label,
+        Style::default()
+            .fg(status_color(section.status(), &config.palette))
+            .add_modifier(Modifier::BOLD),
+    );
+    put_text(
+        buffer,
+        rect.x.saturating_add(label_width),
+        rect.y,
+        rect.width.saturating_sub(label_width),
+        &format!(" {count}"),
+        Style::default().fg(config.palette.overlay0),
+    );
+}
+
 pub(super) fn ordered_agent_pane_ids(
     snapshot: &ClientShellSnapshot,
     sort: crate::config::AgentPanelSortConfig,
@@ -68,10 +223,18 @@ pub(super) fn render_agent_panel(
     }
 
     let rows = agent_rows(snapshot, config, None);
+    hits.agent_sections = agent_sections_shown(
+        config,
+        snapshot.agent_view_label.as_deref(),
+        &rows,
+        |row| row.rows.len(),
+        agent_body_height(area),
+    );
+    let items = agent_list_items(&rows, hits.agent_sections, |row| row.status);
     render_agent_list(
         buffer,
         area,
-        &rows,
+        &items,
         snapshot
             .agent_view_label
             .as_ref()
@@ -79,10 +242,15 @@ pub(super) fn render_agent_panel(
         config,
         agent_scroll,
         hits,
-        |row| row.rows.len(),
-        |buffer, rect, row, hits| {
-            hits.agents.push((rect, row.pane_id.clone()));
-            render_agent_row(buffer, rect, row, config);
+        |item| item.lines(|row| row.rows.len()),
+        |buffer, rect, item, hits| match item {
+            AgentListItem::Section { section, count } => {
+                render_agent_section(buffer, rect, *section, *count, config);
+            }
+            AgentListItem::Agent(row) => {
+                hits.agents.push((rect, row.pane_id.clone()));
+                render_agent_row(buffer, rect, row, config);
+            }
         },
     );
 }
@@ -166,7 +334,7 @@ pub(super) fn render_agent_list<T>(
         area.x,
         area.y.saturating_add(3),
         area.width,
-        area.height.saturating_sub(3),
+        agent_body_height(area),
     );
     hits.agent_body = body;
     if body.is_empty() || rows.is_empty() {
