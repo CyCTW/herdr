@@ -1843,6 +1843,24 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return;
                 }
+                let agent = self
+                    .hits
+                    .agents
+                    .iter()
+                    .find(|(rect, _)| super::contains(*rect, point))
+                    .map(|(_, pane_id)| (self.active_endpoint_id.clone(), pane_id.clone()))
+                    .or_else(|| {
+                        self.hits
+                            .endpoint_agents
+                            .iter()
+                            .find(|(rect, _, _)| super::contains(*rect, point))
+                            .map(|(_, endpoint_id, pane_id)| (endpoint_id.clone(), pane_id.clone()))
+                    });
+                if let Some((endpoint_id, pane_id)) = agent {
+                    self.open_agent_context_menu(endpoint_id, pane_id, mouse.column, mouse.row);
+                    outcome.repaint = true;
+                    return;
+                }
                 let tab_id = self
                     .hits
                     .tabs
@@ -2139,6 +2157,18 @@ impl ClientShellState {
                     .flatten();
                 if let Some(tab_press) = tab_press {
                     self.tab_press = Some(tab_press);
+                    return;
+                }
+                let group_key = self
+                    .hits
+                    .agent_groups
+                    .iter()
+                    .find(|(rect, _)| super::contains(*rect, point))
+                    .map(|(_, key)| key.clone());
+                if let Some(key) = group_key {
+                    self.config.toggle_agent_group_fold(&key);
+                    self.persist_chrome_preferences(outcome);
+                    outcome.repaint = true;
                     return;
                 }
                 if self.handle_endpoint_agent_click(point, outcome) {

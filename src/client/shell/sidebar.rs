@@ -48,6 +48,7 @@ pub(crate) fn render_collapsed_sidebar(
     buffer: &mut Buffer,
     area: Rect,
     snapshot: &ClientShellSnapshot,
+    endpoint_id: &ClientEndpointId,
     config: &ClientShellConfig,
     selected_workspace_id: Option<&str>,
     hits: &mut ShellHitMap,
@@ -127,10 +128,11 @@ pub(crate) fn render_collapsed_sidebar(
         detail_area.width,
         detail_area.height.saturating_sub(1),
     );
-    for (index, pane_id) in super::ordered_agent_pane_ids(snapshot, config.agent_panel_sort)
-        .into_iter()
-        .take(detail_content.height as usize)
-        .enumerate()
+    for (index, pane_id) in
+        super::ordered_agent_pane_ids(snapshot, config.agent_order(), endpoint_id)
+            .into_iter()
+            .take(detail_content.height as usize)
+            .enumerate()
     {
         let Some(agent) = snapshot
             .agents
@@ -434,6 +436,7 @@ pub(crate) fn render_sidebar(
         buffer,
         detail_area,
         snapshot,
+        state.active_endpoint_id,
         config,
         state.agent_scroll,
         hits,

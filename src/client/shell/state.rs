@@ -24,6 +24,10 @@ pub(crate) struct ClientShellConfig {
     pub(super) spaces: SpacesSidebarConfig,
     pub(super) agents: crate::config::AgentsSidebarConfig,
     pub(super) agent_panel_sort: crate::config::AgentPanelSortConfig,
+    /// Panes pinned to the top of the agent panel, in pin order. Saved per client.
+    pub(super) pinned_agents: Vec<super::agent_sidebar::AgentPin>,
+    /// Fold keys of agent panel groups shown as headings only. Saved per client.
+    pub(super) folded_agent_groups: HashSet<String>,
     pub(super) status_indicators: crate::config::StatusIndicatorStyle,
     pub(super) sound_enabled: bool,
     pub(super) toast_delivery: crate::config::ToastDelivery,
@@ -99,8 +103,8 @@ pub(super) struct ShellHitMap {
     pub(super) agent_scrollbar: Rect,
     pub(super) agent_scroll_metrics: Option<crate::pane::ScrollMetrics>,
     pub(super) agent_max_scroll: usize,
-    /// Whether the last composed agent list showed status section headings.
-    pub(super) agent_sections: bool,
+    /// Agent group headings drawn in the last frame, with their fold keys.
+    pub(super) agent_groups: Vec<(Rect, String)>,
     pub(super) agent_sort_toggle: Rect,
     pub(super) sidebar_divider: Rect,
     pub(super) sidebar_section_divider: Rect,
@@ -527,6 +531,7 @@ pub(super) enum ClientContextMenuAction {
     Zoom,
     ToggleRightClickPassthrough,
     ClosePane,
+    TogglePin,
 }
 
 #[derive(Debug)]
@@ -549,6 +554,11 @@ pub(super) enum ClientContextMenuTarget {
         source_pane_id: Option<String>,
         has_manual_label: bool,
         right_click_passthrough: bool,
+    },
+    Agent {
+        endpoint_id: ClientEndpointId,
+        pane_id: String,
+        pinned: bool,
     },
 }
 
@@ -1021,6 +1031,24 @@ impl ClientShellState {
         if let Some(sort) = preferences.agent_panel_sort {
             config.agent_panel_sort = sort;
         }
+        config.pinned_agents = preferences
+            .pinned_agents
+            .iter()
+            .filter_map(|pin| {
+                let endpoint_id = match pin.endpoint.as_str() {
+                    "local" => ClientEndpointId::Local,
+                    key => ClientEndpointId::Ssh(
+                        crate::client::endpoint::ProfileId::parse(key.strip_prefix("ssh:")?)
+                            .ok()?,
+                    ),
+                };
+                Some(super::agent_sidebar::AgentPin {
+                    endpoint_id,
+                    pane_id: pin.pane_id.clone(),
+                })
+            })
+            .collect();
+        config.folded_agent_groups = preferences.folded_agent_groups.iter().cloned().collect();
         let mut remote_collapsed_groups = HashMap::<ClientEndpointId, HashSet<String>>::new();
         for saved in preferences.remote_collapsed_groups {
             let Ok(profile_id) = crate::client::endpoint::ProfileId::parse(saved.profile_id) else {

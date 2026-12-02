@@ -1748,28 +1748,39 @@ fn spinner_status_indicator_animates_only_working_agents() {
     assert!(!state.tick_status_spinner(tick + Duration::from_secs(1)));
 }
 
-#[test]
-fn priority_agent_panel_groups_agents_under_status_headings() {
-    fn worker(pane_id: &str, name: &str, status: AgentStatus, seq: u64) -> ClientShellAgent {
-        ClientShellAgent {
-            pane_id: pane_id.into(),
-            workspace_id: "ws_1".into(),
-            tab_id: "tab_1".into(),
-            name: Some(name.into()),
-            display_agent: None,
-            agent: Some("claude".into()),
-            title: None,
-            terminal_title: None,
-            terminal_title_stripped: None,
-            agent_status: status,
-            state_change_seq: seq,
-            state_labels: Vec::new(),
-            tokens: Vec::new(),
-            focused: false,
-        }
+fn grouping_worker(
+    pane_id: &str,
+    workspace_id: &str,
+    name: &str,
+    status: AgentStatus,
+    seq: u64,
+) -> ClientShellAgent {
+    ClientShellAgent {
+        pane_id: pane_id.into(),
+        workspace_id: workspace_id.into(),
+        tab_id: "tab_1".into(),
+        name: Some(name.into()),
+        display_agent: None,
+        agent: Some("claude".into()),
+        title: None,
+        terminal_title: None,
+        terminal_title_stripped: None,
+        agent_status: status,
+        state_change_seq: seq,
+        state_labels: Vec::new(),
+        tokens: Vec::new(),
+        focused: false,
     }
+}
 
+/// Four agents over two workspaces: idle and working agents in each.
+fn grouping_state(sort: crate::config::AgentPanelSortConfig) -> ClientShellState {
     let mut projected = snapshot();
+    let mut second = projected.workspaces[0].clone();
+    second.workspace_id = "ws_2".into();
+    second.label = "second".into();
+    projected.workspaces[0].label = "first".into();
+    projected.workspaces.push(second);
     for pane_id in ["pane_2", "pane_3", "pane_4"] {
         let mut pane = projected.panes[0].clone();
         pane.pane_id = pane_id.into();
@@ -1777,82 +1788,217 @@ fn priority_agent_panel_groups_agents_under_status_headings() {
         projected.panes.push(pane);
     }
     projected.agents = vec![
-        worker("pane_1", "idle-one", AgentStatus::Idle, 1),
-        worker("pane_2", "busy-one", AgentStatus::Working, 2),
-        worker("pane_3", "idle-two", AgentStatus::Unknown, 3),
-        worker("pane_4", "busy-two", AgentStatus::Working, 4),
+        grouping_worker("pane_1", "ws_1", "idle-one", AgentStatus::Idle, 1),
+        grouping_worker("pane_2", "ws_2", "busy-one", AgentStatus::Working, 2),
+        grouping_worker("pane_3", "ws_1", "idle-two", AgentStatus::Unknown, 3),
+        grouping_worker("pane_4", "ws_2", "busy-two", AgentStatus::Working, 4),
     ];
     let mut config = Config::default();
-    config.ui.agent_panel_sort = crate::config::AgentPanelSortConfig::Priority;
+    config.ui.agent_panel_sort = sort;
     config.ui.sidebar.agents.rows = vec![vec![crate::config::AgentSidebarToken::Agent]];
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
-    state.set_snapshot(Box::new(projected.clone()));
+    state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
+    state
+}
 
-    let frame = state.compose(106, 40).expect("priority agent frame");
-    let lines = frame
+/// The agent list's lines as drawn, trimmed, from the top of its body.
+fn agent_body_lines(state: &mut ClientShellState, count: usize) -> Vec<String> {
+    let frame = state.compose(106, 40).expect("agent frame");
+    let body = state.hits.agent_body;
+    frame
         .cells
         .chunks(frame.width as usize)
+        .skip(body.y as usize)
+        .take(count)
         .map(|row| {
             row.iter()
-                .take(state.hits.agent_body.width as usize)
+                .take(body.width as usize)
                 .map(|cell| cell.symbol.as_str())
                 .collect::<String>()
+                .trim_end()
+                .to_owned()
         })
-        .skip(state.hits.agent_body.y as usize)
-        .take(6)
-        .map(|line| line.trim_end().to_owned())
-        .collect::<Vec<_>>();
-    assert!(state.hits.agent_sections);
-    assert_eq!(lines[0], " working 2", "lines: {lines:?}");
+        .collect()
+}
+
+fn visible_agent_panes(state: &ClientShellState) -> Vec<&str> {
+    state
+        .hits
+        .agents
+        .iter()
+        .map(|(_, pane_id)| pane_id.as_str())
+        .collect()
+}
+
+fn click(state: &mut ClientShellState, rect: Rect, button: MouseButton) -> ClientShellInput {
+    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::Down(button),
+        column: rect.x + 1,
+        row: rect.y,
+        modifiers: KeyModifiers::empty(),
+    })])
+}
+
+#[test]
+fn priority_agent_panel_groups_agents_under_status_headings() {
+    let mut state = grouping_state(crate::config::AgentPanelSortConfig::Priority);
+    let lines = agent_body_lines(&mut state, 6);
+    assert_eq!(lines[0], " ▾ working 2", "lines: {lines:?}");
     assert!(lines[1].contains("busy-two"), "lines: {lines:?}");
     assert!(lines[2].contains("busy-one"), "lines: {lines:?}");
-    assert_eq!(lines[3], " idle 2", "lines: {lines:?}");
+    assert_eq!(lines[3], " ▾ idle 2", "lines: {lines:?}");
     assert!(lines[4].contains("idle-one"), "lines: {lines:?}");
     assert!(lines[5].contains("idle-two"), "lines: {lines:?}");
     assert_eq!(
-        state
-            .hits
-            .agents
-            .iter()
-            .map(|(_, pane_id)| pane_id.as_str())
-            .collect::<Vec<_>>(),
+        visible_agent_panes(&state),
         ["pane_4", "pane_2", "pane_1", "pane_3"]
     );
-
-    let statuses = [
-        AgentStatus::Working,
-        AgentStatus::Working,
-        AgentStatus::Idle,
-        AgentStatus::Unknown,
-    ];
-    assert_eq!(
-        super::super::agent_sidebar::agent_item_index(&statuses, 0, true),
-        1
-    );
-    assert_eq!(
-        super::super::agent_sidebar::agent_item_index(&statuses, 2, true),
-        4
-    );
-    assert_eq!(
-        super::super::agent_sidebar::agent_item_index(&statuses, 3, true),
-        5
-    );
-    assert_eq!(
-        super::super::agent_sidebar::agent_item_index(&statuses, 3, false),
-        3
-    );
-
-    state.config.agent_panel_sort = crate::config::AgentPanelSortConfig::Spaces;
-    state.compose(106, 40).expect("grouped agent frame");
-    assert!(!state.hits.agent_sections);
     assert_eq!(
         state
             .hits
-            .agents
+            .agent_groups
             .iter()
-            .map(|(_, pane_id)| pane_id.as_str())
+            .map(|(_, key)| key.as_str())
             .collect::<Vec<_>>(),
-        ["pane_1", "pane_2", "pane_3", "pane_4"]
+        ["status:working", "status:idle"]
     );
+}
+
+#[test]
+fn grouped_agent_panel_keeps_each_workspace_together_under_its_name() {
+    let mut state = grouping_state(crate::config::AgentPanelSortConfig::Spaces);
+    let lines = agent_body_lines(&mut state, 6);
+    assert_eq!(lines[0], " ▾ first 2", "lines: {lines:?}");
+    assert!(lines[1].contains("idle-one"), "lines: {lines:?}");
+    assert!(lines[2].contains("idle-two"), "lines: {lines:?}");
+    assert_eq!(lines[3], " ▾ second 2", "lines: {lines:?}");
+    assert!(lines[4].contains("busy-one"), "lines: {lines:?}");
+    assert!(lines[5].contains("busy-two"), "lines: {lines:?}");
+    assert_eq!(
+        visible_agent_panes(&state),
+        ["pane_1", "pane_3", "pane_2", "pane_4"]
+    );
+    assert_eq!(
+        super::super::agent_sidebar::ordered_agent_pane_ids(
+            state.snapshot.as_deref().unwrap(),
+            state.config.agent_order(),
+            &ClientEndpointId::Local,
+        ),
+        ["pane_1", "pane_3", "pane_2", "pane_4"]
+    );
+}
+
+#[test]
+fn clicking_an_agent_heading_folds_and_unfolds_its_group() {
+    let mut state = grouping_state(crate::config::AgentPanelSortConfig::Spaces);
+    agent_body_lines(&mut state, 1);
+    let second = state.hits.agent_groups[1].0;
+
+    let folded = click(&mut state, second, MouseButton::Left);
+    assert!(folded.repaint);
+    assert!(
+        folded.actions.is_empty(),
+        "a heading click must not focus a pane"
+    );
+    assert!(state
+        .config
+        .folded_agent_groups
+        .contains("workspace:local/ws_2"));
+    let lines = agent_body_lines(&mut state, 4);
+    // A folded group keeps its count and shows its most urgent state.
+    assert!(lines[3].starts_with(" ▸ second 2 "), "lines: {lines:?}");
+    assert_eq!(visible_agent_panes(&state), ["pane_1", "pane_3"]);
+
+    let second = state.hits.agent_groups[1].0;
+    click(&mut state, second, MouseButton::Left);
+    assert!(state.config.folded_agent_groups.is_empty());
+    agent_body_lines(&mut state, 1);
+    assert_eq!(visible_agent_panes(&state).len(), 4);
+}
+
+#[test]
+fn pinned_agents_lead_the_panel_in_pin_order_under_their_own_heading() {
+    for sort in [
+        crate::config::AgentPanelSortConfig::Priority,
+        crate::config::AgentPanelSortConfig::Spaces,
+    ] {
+        let mut state = grouping_state(sort);
+        agent_body_lines(&mut state, 1);
+        let idle_two = state.hits.agents[visible_agent_panes(&state)
+            .iter()
+            .position(|pane_id| *pane_id == "pane_3")
+            .unwrap()]
+        .0;
+
+        click(&mut state, idle_two, MouseButton::Right);
+        let Some(ClientShellOverlay::ContextMenu(menu)) = state.overlay.as_ref() else {
+            panic!("right-clicking an agent should open its menu");
+        };
+        assert_eq!(menu.items()[0].label, "Pin to top");
+        let mut outcome = ClientShellInput::default();
+        state.activate_context_menu_item(0, &mut outcome);
+        assert!(state
+            .config
+            .agent_pinned(&ClientEndpointId::Local, "pane_3"));
+        state
+            .config
+            .toggle_agent_pin(&ClientEndpointId::Local, "pane_2");
+
+        let lines = agent_body_lines(&mut state, 3);
+        assert_eq!(lines[0], " ▾ pinned 2", "{sort:?} lines: {lines:?}");
+        assert!(lines[1].contains("idle-two"), "{sort:?} lines: {lines:?}");
+        assert!(lines[2].contains("busy-one"), "{sort:?} lines: {lines:?}");
+        assert_eq!(visible_agent_panes(&state)[..2], ["pane_3", "pane_2"]);
+
+        let pinned = state.hits.agents[0].0;
+        click(&mut state, pinned, MouseButton::Right);
+        let Some(ClientShellOverlay::ContextMenu(menu)) = state.overlay.as_ref() else {
+            panic!("right-clicking a pinned agent should open its menu");
+        };
+        assert_eq!(menu.items()[0].label, "Unpin");
+        state.activate_context_menu_item(0, &mut outcome);
+        assert!(!state
+            .config
+            .agent_pinned(&ClientEndpointId::Local, "pane_3"));
+    }
+}
+
+#[test]
+fn pins_and_folds_survive_a_restart_and_pins_drop_with_their_pane() {
+    let path = std::env::temp_dir().join(format!(
+        "herdr-shell-agent-pins-{}.json",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let mut state = grouping_state(crate::config::AgentPanelSortConfig::Priority);
+    state.config.preferences_path = Some(path.clone());
+    state
+        .config
+        .toggle_agent_pin(&ClientEndpointId::Local, "pane_4");
+    state.config.toggle_agent_group_fold("status:idle");
+    let mut outcome = ClientShellInput::default();
+    state.persist_chrome_preferences(&mut outcome);
+
+    let restored = ClientShellState::new(
+        ClientShellConfig::from_config(&Config::default()).with_preferences_path(path.clone()),
+    );
+    assert_eq!(
+        restored.config.pinned_agents,
+        [super::super::agent_sidebar::AgentPin {
+            endpoint_id: ClientEndpointId::Local,
+            pane_id: "pane_4".into(),
+        }]
+    );
+    assert!(restored.config.folded_agent_groups.contains("status:idle"));
+    let _ = std::fs::remove_file(&path);
+
+    let mut without_pane = state.snapshot.as_deref().unwrap().clone();
+    without_pane.revision += 1;
+    without_pane.panes.retain(|pane| pane.pane_id != "pane_4");
+    without_pane
+        .agents
+        .retain(|agent| agent.pane_id != "pane_4");
+    state.set_snapshot(Box::new(without_pane));
+    assert!(state.config.pinned_agents.is_empty());
 }

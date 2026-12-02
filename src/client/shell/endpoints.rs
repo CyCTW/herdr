@@ -618,6 +618,18 @@ impl ClientShellState {
                 .iter()
                 .any(|agent| &agent.pane_id == pane_id)
         });
+        // A pin outlives its agent but not its pane: drop pins whose pane is gone, so a
+        // later pane that reuses the id does not inherit the pin. An empty snapshot is
+        // treated as not yet populated rather than as every pane closing.
+        if !snapshot.workspaces.is_empty() {
+            self.config.pinned_agents.retain(|pin| {
+                &pin.endpoint_id != endpoint_id
+                    || snapshot
+                        .panes
+                        .iter()
+                        .any(|pane| pane.pane_id == pin.pane_id)
+            });
+        }
         let endpoint = &mut self.endpoints[index];
         endpoint.agent_recency = recency;
         endpoint.snapshot_generation = generation;

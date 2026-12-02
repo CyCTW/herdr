@@ -56,7 +56,7 @@ pub(super) struct AggregateAgentTarget {
 pub(super) fn aggregate_agent_rows<'a>(
     endpoints: &'a [ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
-    sort: crate::config::AgentPanelSortConfig,
+    order: super::agent_sidebar::AgentOrder<'_>,
 ) -> Vec<AggregateAgentRow<'a>> {
     let active_index = endpoints
         .iter()
@@ -126,48 +126,74 @@ pub(super) fn aggregate_agent_rows<'a>(
                 return rows;
             }
         }
-        sort_aggregate_rows(&mut rows, sort);
+        sort_aggregate_rows(&mut rows, order, view.is_some());
         return rows;
     }
 
     let mut rows = cached_endpoint_snapshots(endpoints)
         .flat_map(|endpoint| {
-            super::agent_sidebar::ordered_agent_pane_ids(endpoint.snapshot, sort)
-                .into_iter()
-                .filter_map(move |pane_id| {
-                    let agent = endpoint
-                        .snapshot
-                        .agents
-                        .iter()
-                        .find(|agent| agent.pane_id == pane_id)?;
-                    Some(AggregateAgentRow {
-                        recency: endpoint
-                            .agent_recency
-                            .get(&pane_id)
-                            .copied()
-                            .unwrap_or_default(),
-                        endpoint,
-                        agent,
-                    })
+            super::agent_sidebar::ordered_agent_pane_ids(
+                endpoint.snapshot,
+                order,
+                endpoint.endpoint_id,
+            )
+            .into_iter()
+            .filter_map(move |pane_id| {
+                let agent = endpoint
+                    .snapshot
+                    .agents
+                    .iter()
+                    .find(|agent| agent.pane_id == pane_id)?;
+                Some(AggregateAgentRow {
+                    recency: endpoint
+                        .agent_recency
+                        .get(&pane_id)
+                        .copied()
+                        .unwrap_or_default(),
+                    endpoint,
+                    agent,
                 })
+            })
         })
         .collect::<Vec<_>>();
-    sort_aggregate_rows(&mut rows, sort);
+    sort_aggregate_rows(&mut rows, order, false);
     rows
 }
 
+/// Order rows across endpoints. Pinned panes lead, in pin order, unless a custom
+/// agent view owns the list; grouped rows stay together by machine and workspace.
 fn sort_aggregate_rows(
     rows: &mut [AggregateAgentRow<'_>],
-    sort: crate::config::AgentPanelSortConfig,
+    order: super::agent_sidebar::AgentOrder<'_>,
+    custom_view: bool,
 ) {
-    if sort == crate::config::AgentPanelSortConfig::Priority {
-        rows.sort_by_key(|row| {
+    let pin_rank = |row: &AggregateAgentRow<'_>| {
+        if custom_view {
+            usize::MAX
+        } else {
+            order.pin_rank(row.endpoint.endpoint_id, &row.agent.pane_id)
+        }
+    };
+    match order.sort {
+        crate::config::AgentPanelSortConfig::Priority => rows.sort_by_key(|row| {
             (
+                pin_rank(row),
                 row.endpoint.stale(),
                 std::cmp::Reverse(status_priority(row.agent.agent_status)),
                 std::cmp::Reverse(row.recency),
             )
-        });
+        }),
+        crate::config::AgentPanelSortConfig::Spaces if !custom_view => rows.sort_by_key(|row| {
+            (
+                pin_rank(row),
+                row.endpoint.endpoint_index,
+                super::agent_sidebar::workspace_position(
+                    row.endpoint.snapshot,
+                    &row.agent.workspace_id,
+                ),
+            )
+        }),
+        crate::config::AgentPanelSortConfig::Spaces => {}
     }
 }
 
@@ -263,9 +289,9 @@ impl crate::agent_view_eval::AgentViewEntry for ClientAgentViewEntry<'_> {
 pub(super) fn online_agent_targets(
     endpoints: &[ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
-    sort: crate::config::AgentPanelSortConfig,
+    order: super::agent_sidebar::AgentOrder<'_>,
 ) -> Vec<AggregateAgentTarget> {
-    aggregate_agent_rows(endpoints, active_endpoint_id, sort)
+    aggregate_agent_rows(endpoints, active_endpoint_id, order)
         .into_iter()
         .filter(|row| !row.endpoint.stale())
         .map(|row| AggregateAgentTarget {

@@ -893,7 +893,8 @@ impl ClientShellState {
             KeybindAction::FocusAgent(index) => {
                 let agents = super::agent_sidebar::ordered_agent_pane_ids(
                     snapshot,
-                    self.config.agent_panel_sort,
+                    self.config.agent_order(),
+                    &self.active_endpoint_id,
                 );
                 Some(Method::PaneFocus(PaneTarget {
                     pane_id: agents.get(index)?.clone(),
@@ -902,7 +903,8 @@ impl ClientShellState {
             KeybindAction::PreviousAgent | KeybindAction::NextAgent => {
                 let agents = super::agent_sidebar::ordered_agent_pane_ids(
                     snapshot,
-                    self.config.agent_panel_sort,
+                    self.config.agent_order(),
+                    &self.active_endpoint_id,
                 );
                 if agents.is_empty() {
                     return None;
@@ -926,23 +928,24 @@ impl ClientShellState {
                     .iter()
                     .any(|(_, visible_pane_id)| visible_pane_id == &pane_id)
                 {
-                    let statuses = agents
-                        .iter()
-                        .map(|pane_id| {
-                            snapshot
-                                .agents
-                                .iter()
-                                .find(|agent| &agent.pane_id == pane_id)
-                                .map_or(crate::api::schema::AgentStatus::Unknown, |agent| {
-                                    agent.agent_status
-                                })
-                        })
-                        .collect::<Vec<_>>();
-                    let item = super::agent_sidebar::agent_item_index(
-                        &statuses,
-                        next,
-                        self.hits.agent_sections,
+                    // Scroll to the agent as drawn: its row, or its folded group's heading.
+                    let rows = super::agent_sidebar::agent_rows(
+                        snapshot,
+                        &self.active_endpoint_id,
+                        &self.config,
+                        None,
                     );
+                    let list = super::agent_sidebar::local_agent_list(
+                        &rows,
+                        snapshot.agent_view_label.as_deref(),
+                        &self.active_endpoint_id,
+                        &self.config,
+                        self.hits.agent_body.height,
+                    );
+                    let item = rows
+                        .iter()
+                        .position(|row| row.pane_id == pane_id)
+                        .map_or(next, |row| list.row_items[row]);
                     self.agent_scroll = item.min(self.hits.agent_max_scroll);
                 }
                 Some(Method::PaneFocus(PaneTarget { pane_id }))

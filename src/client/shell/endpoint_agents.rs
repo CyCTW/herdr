@@ -62,19 +62,16 @@ pub(super) fn render_expanded(
         return;
     }
     let rows = agent_rows(endpoints, active_endpoint_id, config);
-    hits.agent_sections = super::agent_sidebar::agent_sections_shown(
-        config,
-        agent_view_label,
+    let list = endpoint_agent_list(
         &rows,
-        |row| row.agent.rows.len(),
+        agent_view_label,
+        config,
         super::agent_sidebar::agent_body_height(area),
     );
-    let items =
-        super::agent_sidebar::agent_list_items(&rows, hits.agent_sections, |row| row.agent.status);
     super::agent_sidebar::render_agent_list(
         buffer,
         area,
-        &items,
+        &list.items,
         agent_view_label.map(|_| " no matching agents"),
         config,
         agent_scroll,
@@ -82,9 +79,14 @@ pub(super) fn render_expanded(
         |item| item.lines(|row| row.agent.rows.len()),
         |buffer, rect, item, hits| {
             let row = match item {
-                super::agent_sidebar::AgentListItem::Section { section, count } => {
-                    super::agent_sidebar::render_agent_section(
-                        buffer, rect, *section, *count, config,
+                super::agent_sidebar::AgentListItem::Heading {
+                    group,
+                    count,
+                    urgent,
+                    folded,
+                } => {
+                    super::agent_sidebar::render_agent_heading(
+                        buffer, rect, group, *count, *urgent, *folded, config, hits,
                     );
                     return;
                 }
@@ -116,28 +118,22 @@ impl ClientShellState {
             return;
         }
         let rows = agent_rows(&self.endpoints, &self.active_endpoint_id, &self.config);
-        let items = super::agent_sidebar::agent_list_items(
+        let list = endpoint_agent_list(
             &rows,
-            super::agent_sidebar::agent_sections_shown(
-                &self.config,
-                self.snapshot
-                    .as_deref()
-                    .and_then(|snapshot| snapshot.agent_view_label.as_deref()),
-                &rows,
-                |row| row.agent.rows.len(),
-                body_height,
-            ),
-            |row| row.agent.status,
+            self.snapshot
+                .as_deref()
+                .and_then(|snapshot| snapshot.agent_view_label.as_deref()),
+            &self.config,
+            body_height,
         );
-        let Some(target) = items.iter().position(|item| {
-            matches!(
-                item,
-                super::agent_sidebar::AgentListItem::Agent(row)
-                    if &row.endpoint_id == endpoint_id && row.agent.pane_id == pane_id
-            )
-        }) else {
+        let Some(target) = rows
+            .iter()
+            .position(|row| &row.endpoint_id == endpoint_id && row.agent.pane_id == pane_id)
+            .map(|row| list.row_items[row])
+        else {
             return;
         };
+        let items = list.items;
         let heights = items
             .iter()
             .map(|item| {
@@ -167,6 +163,36 @@ struct EndpointAgentRow {
     agent: super::agent_sidebar::AgentRow,
 }
 
+/// The multi-machine agent list exactly as the panel draws it.
+fn endpoint_agent_list<'a>(
+    rows: &'a [EndpointAgentRow],
+    agent_view_label: Option<&str>,
+    config: &ClientShellConfig,
+    body_height: u16,
+) -> super::agent_sidebar::AgentList<'a, EndpointAgentRow> {
+    super::agent_sidebar::agent_list(
+        rows,
+        super::agent_sidebar::agent_groups_shown(
+            agent_view_label,
+            rows,
+            |row| row.agent.rows.len(),
+            body_height,
+        ),
+        &config.folded_agent_groups,
+        |row| {
+            super::agent_sidebar::AgentGroup::of(
+                config.agent_panel_sort,
+                row.agent.pinned,
+                row.agent.status,
+                &row.endpoint_id,
+                &row.agent.workspace_id,
+                || format!("{} / {}", row.machine_label, row.agent.workspace_label),
+            )
+        },
+        |row| row.agent.status,
+    )
+}
+
 fn agent_rows(
     endpoints: &[ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
@@ -182,6 +208,7 @@ fn agent_rows(
                     .filter_map(|agent| {
                         super::agent_sidebar::agent_row(
                             snapshot,
+                            &endpoint.endpoint_id,
                             &agent.pane_id,
                             config,
                             Some(&endpoint.label),
@@ -197,7 +224,7 @@ fn agent_rows(
     super::aggregate_navigation::aggregate_agent_rows(
         endpoints,
         active_endpoint_id,
-        config.agent_panel_sort,
+        config.agent_order(),
     )
     .into_iter()
     .filter_map(|row| {

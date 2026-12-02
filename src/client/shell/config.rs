@@ -61,6 +61,25 @@ impl ClientShellState {
                 .then_some(self.config.agent_panel_sort),
             collapsed_groups,
             remote_collapsed_groups,
+            pinned_agents: self
+                .config
+                .pinned_agents
+                .iter()
+                .map(|pin| preferences::ClientPinnedAgent {
+                    endpoint: pin.endpoint_id.storage_key(),
+                    pane_id: pin.pane_id.clone(),
+                })
+                .collect(),
+            folded_agent_groups: {
+                let mut folded = self
+                    .config
+                    .folded_agent_groups
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>();
+                folded.sort();
+                folded
+            },
         };
         if let Err(error) = preferences::store(path, preferences) {
             self.set_endpoint_error(error);
@@ -124,6 +143,8 @@ impl ClientShellConfig {
             spaces: config.ui.sidebar.spaces.clone(),
             agents: config.ui.sidebar.agents.clone(),
             agent_panel_sort: config.ui.agent_panel_sort,
+            pinned_agents: Vec::new(),
+            folded_agent_groups: HashSet::new(),
             status_indicators: config.ui.status_indicators,
             sound_enabled: config.ui.sound.enabled,
             toast_delivery: config.ui.toast.delivery,

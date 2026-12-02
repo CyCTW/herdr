@@ -12,9 +12,79 @@ use super::*;
 
 pub(super) struct AgentRow {
     pub(super) pane_id: String,
+    pub(super) workspace_id: String,
+    pub(super) workspace_label: String,
     pub(super) status: crate::api::schema::AgentStatus,
     pub(super) focused: bool,
+    pub(super) pinned: bool,
     pub(super) rows: Vec<Vec<crate::ui::ResolvedToken>>,
+}
+
+/// A pane whose agent the person pinned to the top of the agent panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AgentPin {
+    pub(crate) endpoint_id: ClientEndpointId,
+    pub(crate) pane_id: String,
+}
+
+/// How the agent panel orders agents: the sort mode, with pinned panes first.
+#[derive(Clone, Copy)]
+pub(super) struct AgentOrder<'a> {
+    pub(super) sort: crate::config::AgentPanelSortConfig,
+    pub(super) pins: &'a [AgentPin],
+}
+
+impl AgentOrder<'_> {
+    /// Place among pinned panes, in pin order; unpinned panes sort after all of them.
+    pub(super) fn pin_rank(&self, endpoint_id: &ClientEndpointId, pane_id: &str) -> usize {
+        self.pins
+            .iter()
+            .position(|pin| &pin.endpoint_id == endpoint_id && pin.pane_id == pane_id)
+            .unwrap_or(usize::MAX)
+    }
+}
+
+impl ClientShellConfig {
+    pub(super) fn agent_order(&self) -> AgentOrder<'_> {
+        AgentOrder {
+            sort: self.agent_panel_sort,
+            pins: &self.pinned_agents,
+        }
+    }
+
+    pub(super) fn agent_pinned(&self, endpoint_id: &ClientEndpointId, pane_id: &str) -> bool {
+        self.pinned_agents
+            .iter()
+            .any(|pin| &pin.endpoint_id == endpoint_id && pin.pane_id == pane_id)
+    }
+
+    /// Pin a pane's agent to the top, or unpin it. Returns whether it is now pinned.
+    pub(super) fn toggle_agent_pin(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        pane_id: &str,
+    ) -> bool {
+        let before = self.pinned_agents.len();
+        self.pinned_agents
+            .retain(|pin| !(&pin.endpoint_id == endpoint_id && pin.pane_id == pane_id));
+        if self.pinned_agents.len() != before {
+            return false;
+        }
+        self.pinned_agents.push(AgentPin {
+            endpoint_id: endpoint_id.clone(),
+            pane_id: pane_id.to_owned(),
+        });
+        true
+    }
+
+    /// Fold or unfold an agent group. Returns whether it is now folded.
+    pub(super) fn toggle_agent_group_fold(&mut self, key: &str) -> bool {
+        if self.folded_agent_groups.remove(key) {
+            return false;
+        }
+        self.folded_agent_groups.insert(key.to_owned());
+        true
+    }
 }
 
 /// Status section of the priority-sorted agent list.
@@ -46,6 +116,15 @@ impl AgentSection {
         }
     }
 
+    fn key(self) -> &'static str {
+        match self {
+            Self::NeedsYou => "needs-you",
+            Self::Done => "done",
+            Self::Working => "working",
+            Self::Idle => "idle",
+        }
+    }
+
     fn status(self) -> crate::api::schema::AgentStatus {
         use crate::api::schema::AgentStatus;
         match self {
@@ -57,35 +136,102 @@ impl AgentSection {
     }
 }
 
-/// One entry of the expanded agent list: a status section heading or an agent row.
+/// A headed group of the expanded agent list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum AgentGroup {
+    Pinned,
+    Status(AgentSection),
+    Workspace {
+        endpoint_key: String,
+        workspace_id: String,
+        label: String,
+    },
+}
+
+impl AgentGroup {
+    /// The group a row falls in: pinned rows first, then by status or by workspace.
+    pub(super) fn of(
+        sort: crate::config::AgentPanelSortConfig,
+        pinned: bool,
+        status: crate::api::schema::AgentStatus,
+        endpoint_id: &ClientEndpointId,
+        workspace_id: &str,
+        label: impl FnOnce() -> String,
+    ) -> Self {
+        if pinned {
+            return Self::Pinned;
+        }
+        match sort {
+            crate::config::AgentPanelSortConfig::Priority => Self::Status(AgentSection::of(status)),
+            crate::config::AgentPanelSortConfig::Spaces => Self::Workspace {
+                endpoint_key: endpoint_id.storage_key(),
+                workspace_id: workspace_id.to_owned(),
+                label: label(),
+            },
+        }
+    }
+
+    /// Stable identity saved in client preferences while the group is folded.
+    pub(super) fn fold_key(&self) -> String {
+        match self {
+            Self::Pinned => "pinned".to_owned(),
+            Self::Status(section) => format!("status:{}", section.key()),
+            Self::Workspace {
+                endpoint_key,
+                workspace_id,
+                ..
+            } => format!("workspace:{endpoint_key}/{workspace_id}"),
+        }
+    }
+
+    fn label(&self) -> &str {
+        match self {
+            Self::Pinned => "pinned",
+            Self::Status(section) => section.label(),
+            Self::Workspace { label, .. } => label,
+        }
+    }
+}
+
+/// One entry of the expanded agent list: a group heading or an agent row.
 pub(super) enum AgentListItem<'a, T> {
-    Section { section: AgentSection, count: usize },
+    Heading {
+        group: AgentGroup,
+        count: usize,
+        urgent: crate::api::schema::AgentStatus,
+        folded: bool,
+    },
     Agent(&'a T),
 }
 
 impl<T> AgentListItem<'_, T> {
     pub(super) fn lines(&self, agent_lines: impl Fn(&T) -> usize) -> usize {
         match self {
-            Self::Section { .. } => 1,
+            Self::Heading { .. } => 1,
             Self::Agent(row) => agent_lines(row),
         }
     }
 }
 
-/// Whether the expanded agent list shows status section headings.
+/// The expanded agent list as drawn, and where each source row landed in it.
+pub(super) struct AgentList<'a, T> {
+    pub(super) items: Vec<AgentListItem<'a, T>>,
+    /// For each row, the item that shows it: its own row, or its folded group's heading.
+    pub(super) row_items: Vec<usize>,
+}
+
+/// Whether the expanded agent list shows group headings.
 ///
-/// Sections follow the priority sort only; custom agent views own their order. A
-/// body too short for a heading and the tallest agent row keeps the plain list, so
-/// a heading never pushes its agents out of view.
-pub(super) fn agent_sections_shown<T>(
-    config: &ClientShellConfig,
+/// Custom agent views own their order and stay flat. A body too short for a heading
+/// and the tallest agent row keeps the plain list, so a heading never pushes its
+/// agents out of view.
+pub(super) fn agent_groups_shown<T>(
     agent_view_label: Option<&str>,
     rows: &[T],
     row_lines: impl Fn(&T) -> usize,
     body_height: u16,
 ) -> bool {
     agent_view_label.is_none()
-        && config.agent_panel_sort == crate::config::AgentPanelSortConfig::Priority
         && rows.iter().map(row_lines).max().unwrap_or(0).max(1) < usize::from(body_height)
 }
 
@@ -94,87 +240,113 @@ pub(super) fn agent_body_height(area: Rect) -> u16 {
     area.height.saturating_sub(3)
 }
 
-/// Interleave a heading before each run of rows that share a status section.
-pub(super) fn agent_list_items<'a, T>(
+/// Head each run of rows that share a group, leaving out the rows of folded groups.
+pub(super) fn agent_list<'a, T>(
     rows: &'a [T],
-    sectioned: bool,
+    grouped: bool,
+    folded: &HashSet<String>,
+    group_of: impl Fn(&T) -> AgentGroup,
     status: impl Fn(&T) -> crate::api::schema::AgentStatus,
-) -> Vec<AgentListItem<'a, T>> {
-    if !sectioned {
-        return rows.iter().map(AgentListItem::Agent).collect();
+) -> AgentList<'a, T> {
+    if !grouped {
+        return AgentList {
+            items: rows.iter().map(AgentListItem::Agent).collect(),
+            row_items: (0..rows.len()).collect(),
+        };
     }
     let mut items = Vec::with_capacity(rows.len() + 4);
-    let mut current: Option<(usize, AgentSection)> = None;
+    let mut row_items = Vec::with_capacity(rows.len());
+    let mut current: Option<(usize, AgentGroup)> = None;
     for row in rows {
-        let section = AgentSection::of(status(row));
-        match current {
-            Some((heading, active)) if active == section => {
-                if let AgentListItem::Section { count, .. } = &mut items[heading] {
-                    *count += 1;
-                }
-            }
+        let group = group_of(row);
+        let row_status = status(row);
+        let heading = match &current {
+            Some((heading, active)) if *active == group => *heading,
             _ => {
-                current = Some((items.len(), section));
-                items.push(AgentListItem::Section { section, count: 1 });
+                let heading = items.len();
+                items.push(AgentListItem::Heading {
+                    folded: folded.contains(&group.fold_key()),
+                    group: group.clone(),
+                    count: 0,
+                    urgent: row_status,
+                });
+                current = Some((heading, group));
+                heading
             }
+        };
+        let AgentListItem::Heading {
+            count,
+            urgent,
+            folded,
+            ..
+        } = &mut items[heading]
+        else {
+            unreachable!("group heading index");
+        };
+        *count += 1;
+        if status_priority(row_status) > status_priority(*urgent) {
+            *urgent = row_status;
         }
-        items.push(AgentListItem::Agent(row));
+        if *folded {
+            row_items.push(heading);
+        } else {
+            row_items.push(items.len());
+            items.push(AgentListItem::Agent(row));
+        }
     }
-    items
+    AgentList { items, row_items }
 }
 
-/// Position of the `agent_index`-th agent among list items, counting headings.
-pub(super) fn agent_item_index(
-    statuses: &[crate::api::schema::AgentStatus],
-    agent_index: usize,
-    sectioned: bool,
-) -> usize {
-    if !sectioned {
-        return agent_index;
-    }
-    let headings = statuses
-        .iter()
-        .take(agent_index.saturating_add(1))
-        .enumerate()
-        .filter(|(index, status)| {
-            *index == 0 || AgentSection::of(statuses[index - 1]) != AgentSection::of(**status)
-        })
-        .count();
-    agent_index + headings
-}
-
-pub(super) fn render_agent_section(
+pub(super) fn render_agent_heading(
     buffer: &mut Buffer,
     rect: Rect,
-    section: AgentSection,
+    group: &AgentGroup,
     count: usize,
+    urgent: crate::api::schema::AgentStatus,
+    folded: bool,
     config: &ClientShellConfig,
+    hits: &mut ShellHitMap,
 ) {
-    let label = format!(" {}", section.label());
-    let label_width = display_width(&label).min(rect.width as usize) as u16;
-    put_text(
-        buffer,
-        rect.x,
-        rect.y,
-        rect.width,
-        &label,
-        Style::default()
-            .fg(status_color(section.status(), &config.palette))
-            .add_modifier(Modifier::BOLD),
-    );
-    put_text(
-        buffer,
-        rect.x.saturating_add(label_width),
-        rect.y,
-        rect.width.saturating_sub(label_width),
-        &format!(" {count}"),
-        Style::default().fg(config.palette.overlay0),
-    );
+    use crate::api::schema::AgentStatus;
+
+    let palette = &config.palette;
+    let label_style = match group {
+        AgentGroup::Pinned => Style::default().fg(palette.accent),
+        AgentGroup::Status(section) => Style::default().fg(status_color(section.status(), palette)),
+        AgentGroup::Workspace { .. } => Style::default().fg(palette.subtext0),
+    }
+    .add_modifier(Modifier::BOLD);
+    let mut spans = vec![
+        ratatui::text::Span::styled(
+            if folded { " ▸ " } else { " ▾ " },
+            Style::default().fg(palette.overlay0),
+        ),
+        ratatui::text::Span::styled(group.label().to_owned(), label_style),
+        ratatui::text::Span::styled(format!(" {count}"), Style::default().fg(palette.overlay0)),
+    ];
+    // A folded group still says whether something inside needs a look; a status
+    // heading already names its state.
+    if folded
+        && !matches!(group, AgentGroup::Status(_))
+        && matches!(
+            urgent,
+            AgentStatus::Blocked | AgentStatus::Done | AgentStatus::Working
+        )
+    {
+        spans.push(ratatui::text::Span::raw(" "));
+        spans.push(ratatui::text::Span::styled(
+            status_icon(urgent, config.status_indicators),
+            Style::default().fg(status_color(urgent, palette)),
+        ));
+    }
+    Paragraph::new(Line::from(spans)).render(rect, buffer);
+    hits.agent_groups.push((rect, group.fold_key()));
 }
 
 pub(super) fn ordered_agent_pane_ids(
     snapshot: &ClientShellSnapshot,
-    sort: crate::config::AgentPanelSortConfig,
+    order: AgentOrder<'_>,
+    endpoint_id: &ClientEndpointId,
 ) -> Vec<String> {
     if snapshot.agent_view_label.is_some() {
         return snapshot
@@ -190,24 +362,38 @@ pub(super) fn ordered_agent_pane_ids(
             .collect();
     }
     let mut agents = snapshot.agents.iter().collect::<Vec<_>>();
-    if sort == crate::config::AgentPanelSortConfig::Priority {
-        agents.sort_by_key(|agent| {
+    match order.sort {
+        crate::config::AgentPanelSortConfig::Priority => agents.sort_by_key(|agent| {
             (
                 std::cmp::Reverse(status_priority(agent.agent_status)),
                 std::cmp::Reverse(agent.state_change_seq),
             )
-        });
+        }),
+        crate::config::AgentPanelSortConfig::Spaces => {
+            agents.sort_by_key(|agent| workspace_position(snapshot, &agent.workspace_id))
+        }
     }
+    agents.sort_by_key(|agent| order.pin_rank(endpoint_id, &agent.pane_id));
     agents
         .into_iter()
         .map(|agent| agent.pane_id.clone())
         .collect()
 }
 
+/// Sidebar position of a workspace; agents of an unknown workspace sort last.
+pub(super) fn workspace_position(snapshot: &ClientShellSnapshot, workspace_id: &str) -> usize {
+    snapshot
+        .workspaces
+        .iter()
+        .position(|workspace| workspace.workspace_id == workspace_id)
+        .unwrap_or(usize::MAX)
+}
+
 pub(super) fn render_agent_panel(
     buffer: &mut Buffer,
     area: Rect,
     snapshot: &ClientShellSnapshot,
+    endpoint_id: &ClientEndpointId,
     config: &ClientShellConfig,
     agent_scroll: &mut usize,
     hits: &mut ShellHitMap,
@@ -222,19 +408,18 @@ pub(super) fn render_agent_panel(
         return;
     }
 
-    let rows = agent_rows(snapshot, config, None);
-    hits.agent_sections = agent_sections_shown(
-        config,
-        snapshot.agent_view_label.as_deref(),
+    let rows = agent_rows(snapshot, endpoint_id, config, None);
+    let list = local_agent_list(
         &rows,
-        |row| row.rows.len(),
+        snapshot.agent_view_label.as_deref(),
+        endpoint_id,
+        config,
         agent_body_height(area),
     );
-    let items = agent_list_items(&rows, hits.agent_sections, |row| row.status);
     render_agent_list(
         buffer,
         area,
-        &items,
+        &list.items,
         snapshot
             .agent_view_label
             .as_ref()
@@ -244,15 +429,44 @@ pub(super) fn render_agent_panel(
         hits,
         |item| item.lines(|row| row.rows.len()),
         |buffer, rect, item, hits| match item {
-            AgentListItem::Section { section, count } => {
-                render_agent_section(buffer, rect, *section, *count, config);
-            }
+            AgentListItem::Heading {
+                group,
+                count,
+                urgent,
+                folded,
+            } => render_agent_heading(buffer, rect, group, *count, *urgent, *folded, config, hits),
             AgentListItem::Agent(row) => {
                 hits.agents.push((rect, row.pane_id.clone()));
                 render_agent_row(buffer, rect, row, config);
             }
         },
     );
+}
+
+/// The single-machine agent list exactly as the panel draws it.
+pub(super) fn local_agent_list<'a>(
+    rows: &'a [AgentRow],
+    agent_view_label: Option<&str>,
+    endpoint_id: &ClientEndpointId,
+    config: &ClientShellConfig,
+    body_height: u16,
+) -> AgentList<'a, AgentRow> {
+    agent_list(
+        rows,
+        agent_groups_shown(agent_view_label, rows, |row| row.rows.len(), body_height),
+        &config.folded_agent_groups,
+        |row| {
+            AgentGroup::of(
+                config.agent_panel_sort,
+                row.pinned,
+                row.status,
+                endpoint_id,
+                &row.workspace_id,
+                || row.workspace_label.clone(),
+            )
+        },
+        |row| row.status,
+    )
 }
 
 pub(super) fn render_agent_panel_header(
@@ -404,17 +618,19 @@ pub(super) fn render_agent_list<T>(
 
 pub(super) fn agent_rows(
     snapshot: &ClientShellSnapshot,
+    endpoint_id: &ClientEndpointId,
     config: &ClientShellConfig,
     machine: Option<&str>,
 ) -> Vec<AgentRow> {
-    ordered_agent_pane_ids(snapshot, config.agent_panel_sort)
+    ordered_agent_pane_ids(snapshot, config.agent_order(), endpoint_id)
         .into_iter()
-        .filter_map(|pane_id| agent_row(snapshot, &pane_id, config, machine))
+        .filter_map(|pane_id| agent_row(snapshot, endpoint_id, &pane_id, config, machine))
         .collect()
 }
 
 pub(super) fn agent_row(
     snapshot: &ClientShellSnapshot,
+    endpoint_id: &ClientEndpointId,
     pane_id: &str,
     config: &ClientShellConfig,
     machine: Option<&str>,
@@ -480,8 +696,12 @@ pub(super) fn agent_row(
     );
     Some(AgentRow {
         pane_id: agent.pane_id.clone(),
+        workspace_id: workspace.workspace_id.clone(),
+        workspace_label: workspace.label.clone(),
         status: agent.agent_status,
         focused: agent.focused,
+        pinned: config.agent_pinned(endpoint_id, &agent.pane_id)
+            && snapshot.agent_view_label.is_none(),
         rows,
     })
 }

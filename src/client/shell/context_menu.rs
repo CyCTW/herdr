@@ -79,6 +79,10 @@ impl ClientContextMenuOverlay {
                 ]);
                 items
             }
+            ClientContextMenuTarget::Agent { pinned, .. } => vec![item(
+                if *pinned { "Unpin" } else { "Pin to top" },
+                Action::TogglePin,
+            )],
         }
     }
 }
@@ -167,6 +171,26 @@ impl ClientShellState {
         }));
     }
 
+    pub(super) fn open_agent_context_menu(
+        &mut self,
+        endpoint_id: ClientEndpointId,
+        pane_id: String,
+        x: u16,
+        y: u16,
+    ) {
+        let pinned = self.config.agent_pinned(&endpoint_id, &pane_id);
+        self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
+            target: ClientContextMenuTarget::Agent {
+                endpoint_id,
+                pane_id,
+                pinned,
+            },
+            x,
+            y,
+            highlighted: 0,
+        }));
+    }
+
     pub(super) fn move_context_menu_selection(&mut self, delta: isize) {
         let Some(ClientShellOverlay::ContextMenu(menu)) = self.overlay.as_mut() else {
             return;
@@ -215,6 +239,16 @@ impl ClientShellState {
                 action,
                 outcome,
             ),
+            ClientContextMenuTarget::Agent {
+                endpoint_id,
+                pane_id,
+                ..
+            } => {
+                if action == ClientContextMenuAction::TogglePin {
+                    self.config.toggle_agent_pin(&endpoint_id, &pane_id);
+                    self.persist_chrome_preferences(outcome);
+                }
+            }
         }
         outcome.repaint = true;
     }
