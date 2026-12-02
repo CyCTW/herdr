@@ -79,10 +79,24 @@ impl ClientContextMenuOverlay {
                 ]);
                 items
             }
-            ClientContextMenuTarget::Agent { pinned, .. } => vec![item(
-                if *pinned { "Unpin" } else { "Pin to top" },
-                Action::TogglePin,
-            )],
+            ClientContextMenuTarget::Agent {
+                pinned,
+                can_move_up,
+                can_move_down,
+                ..
+            } => {
+                let mut items = vec![item(
+                    if *pinned { "Unpin" } else { "Pin to top" },
+                    Action::TogglePin,
+                )];
+                if *can_move_up {
+                    items.push(item("Move pin up", Action::MovePinUp));
+                }
+                if *can_move_down {
+                    items.push(item("Move pin down", Action::MovePinDown));
+                }
+                items
+            }
         }
     }
 }
@@ -179,11 +193,15 @@ impl ClientShellState {
         y: u16,
     ) {
         let pinned = self.config.agent_pinned(&endpoint_id, &pane_id);
+        let can_move_up = self.pin_neighbor(&endpoint_id, &pane_id, false).is_some();
+        let can_move_down = self.pin_neighbor(&endpoint_id, &pane_id, true).is_some();
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Agent {
                 endpoint_id,
                 pane_id,
                 pinned,
+                can_move_up,
+                can_move_down,
             },
             x,
             y,
@@ -244,8 +262,20 @@ impl ClientShellState {
                 pane_id,
                 ..
             } => {
-                if action == ClientContextMenuAction::TogglePin {
-                    self.config.toggle_agent_pin(&endpoint_id, &pane_id);
+                let changed = match action {
+                    ClientContextMenuAction::TogglePin => {
+                        self.config.toggle_agent_pin(&endpoint_id, &pane_id);
+                        true
+                    }
+                    ClientContextMenuAction::MovePinUp => {
+                        self.move_agent_pin(&endpoint_id, &pane_id, false)
+                    }
+                    ClientContextMenuAction::MovePinDown => {
+                        self.move_agent_pin(&endpoint_id, &pane_id, true)
+                    }
+                    _ => false,
+                };
+                if changed {
                     self.persist_chrome_preferences(outcome);
                 }
             }

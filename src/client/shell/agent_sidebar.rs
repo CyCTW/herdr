@@ -20,6 +20,50 @@ pub(super) struct AgentRow {
     pub(super) rows: Vec<Vec<crate::ui::ResolvedToken>>,
 }
 
+/// When this client saw an agent enter its current state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AgentStatusAge {
+    pub(crate) status: crate::api::schema::AgentStatus,
+    pub(crate) since: std::time::Instant,
+    /// False when the agent already held the state at this client's first look at
+    /// its machine, so the state really began earlier.
+    pub(crate) exact: bool,
+}
+
+/// Whether the agent panel times this state. Idle and unknown agents are not waiting
+/// on anything, so their age is noise.
+pub(super) fn state_age_shown(status: crate::api::schema::AgentStatus) -> bool {
+    use crate::api::schema::AgentStatus;
+    matches!(
+        status,
+        AgentStatus::Blocked | AgentStatus::Working | AgentStatus::Done
+    )
+}
+
+/// Time in state as the sidebar shows it: "<1m", "4m", "1h05m", "2d3h", with a
+/// trailing "+" when the state began before this client first looked.
+pub(super) fn format_state_age(
+    age: &AgentStatusAge,
+    status: crate::api::schema::AgentStatus,
+    now: std::time::Instant,
+) -> Option<String> {
+    if age.status != status || !state_age_shown(status) {
+        return None;
+    }
+    let minutes = now.saturating_duration_since(age.since).as_secs() / 60;
+    if minutes == 0 {
+        return age.exact.then(|| "<1m".to_owned());
+    }
+    let text = if minutes < 60 {
+        format!("{minutes}m")
+    } else if minutes < 24 * 60 {
+        format!("{}h{:02}m", minutes / 60, minutes % 60)
+    } else {
+        format!("{}d{}h", minutes / (24 * 60), minutes % (24 * 60) / 60)
+    };
+    Some(if age.exact { text } else { format!("{text}+") })
+}
+
 /// A pane whose agent the person pinned to the top of the agent panel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AgentPin {
@@ -394,6 +438,7 @@ pub(super) fn render_agent_panel(
     area: Rect,
     snapshot: &ClientShellSnapshot,
     endpoint_id: &ClientEndpointId,
+    ages: Option<&HashMap<String, AgentStatusAge>>,
     config: &ClientShellConfig,
     agent_scroll: &mut usize,
     hits: &mut ShellHitMap,
@@ -408,7 +453,7 @@ pub(super) fn render_agent_panel(
         return;
     }
 
-    let rows = agent_rows(snapshot, endpoint_id, config, None);
+    let rows = agent_rows(snapshot, endpoint_id, ages, config, None);
     let list = local_agent_list(
         &rows,
         snapshot.agent_view_label.as_deref(),
@@ -619,18 +664,20 @@ pub(super) fn render_agent_list<T>(
 pub(super) fn agent_rows(
     snapshot: &ClientShellSnapshot,
     endpoint_id: &ClientEndpointId,
+    ages: Option<&HashMap<String, AgentStatusAge>>,
     config: &ClientShellConfig,
     machine: Option<&str>,
 ) -> Vec<AgentRow> {
     ordered_agent_pane_ids(snapshot, config.agent_order(), endpoint_id)
         .into_iter()
-        .filter_map(|pane_id| agent_row(snapshot, endpoint_id, &pane_id, config, machine))
+        .filter_map(|pane_id| agent_row(snapshot, endpoint_id, ages, &pane_id, config, machine))
         .collect()
 }
 
 pub(super) fn agent_row(
     snapshot: &ClientShellSnapshot,
     endpoint_id: &ClientEndpointId,
+    ages: Option<&HashMap<String, AgentStatusAge>>,
     pane_id: &str,
     config: &ClientShellConfig,
     machine: Option<&str>,
@@ -676,6 +723,9 @@ pub(super) fn agent_row(
         .agent
         .as_deref()
         .and_then(crate::detect::parse_agent_label);
+    let state_age = ages
+        .and_then(|ages| ages.get(&agent.pane_id))
+        .and_then(|age| format_state_age(age, agent.agent_status, std::time::Instant::now()));
     let rows = crate::ui::sidebar_agent_rows(
         &config.agents,
         crate::ui::AgentTokenContext {
@@ -691,6 +741,7 @@ pub(super) fn agent_row(
             terminal_title_stripped: agent.terminal_title_stripped.as_deref(),
             canonical_agent,
             tokens: &tokens,
+            state_age: state_age.as_deref(),
         },
         state_text,
     );
@@ -780,5 +831,96 @@ fn sidebar_status_text(status: crate::api::schema::AgentStatus) -> &'static str 
         AgentStatus::Done => "done",
         AgentStatus::Working => "working",
         AgentStatus::Idle | AgentStatus::Unknown => "idle",
+    }
+}
+
+impl ClientShellState {
+    /// The focused pane on the active endpoint, when an agent runs in it.
+    pub(super) fn focused_agent_pane(&self) -> Option<(ClientEndpointId, String)> {
+        let snapshot = self.snapshot.as_deref()?;
+        let pane_id = snapshot.focused_pane_id.as_deref()?;
+        snapshot
+            .agents
+            .iter()
+            .any(|agent| agent.pane_id == pane_id)
+            .then(|| (self.active_endpoint_id.clone(), pane_id.to_owned()))
+    }
+
+    /// Index of the nearest pin above (or below) this pane's pin that the panel shows.
+    ///
+    /// Pins whose agent is not currently listed (another machine's, or an agent that
+    /// exited) are skipped, so moving always changes the visible order.
+    pub(super) fn pin_neighbor(
+        &self,
+        endpoint_id: &ClientEndpointId,
+        pane_id: &str,
+        down: bool,
+    ) -> Option<usize> {
+        let pins = &self.config.pinned_agents;
+        let index = pins
+            .iter()
+            .position(|pin| &pin.endpoint_id == endpoint_id && pin.pane_id == pane_id)?;
+        let listed = |pin: &AgentPin| {
+            self.endpoints.iter().any(|endpoint| {
+                endpoint.endpoint_id == pin.endpoint_id
+                    && endpoint.snapshot.as_deref().is_some_and(|snapshot| {
+                        snapshot
+                            .agents
+                            .iter()
+                            .any(|agent| agent.pane_id == pin.pane_id)
+                    })
+            })
+        };
+        if down {
+            (index + 1..pins.len()).find(|candidate| listed(&pins[*candidate]))
+        } else {
+            (0..index).rev().find(|candidate| listed(&pins[*candidate]))
+        }
+    }
+
+    /// Swap a pin with its nearest listed neighbor. Returns whether the order changed.
+    pub(super) fn move_agent_pin(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        pane_id: &str,
+        down: bool,
+    ) -> bool {
+        let Some(neighbor) = self.pin_neighbor(endpoint_id, pane_id, down) else {
+            return false;
+        };
+        let Some(index) = self
+            .config
+            .pinned_agents
+            .iter()
+            .position(|pin| &pin.endpoint_id == endpoint_id && pin.pane_id == pane_id)
+        else {
+            return false;
+        };
+        self.config.pinned_agents.swap(index, neighbor);
+        true
+    }
+
+    /// Fold key of the agent panel group that holds the focused agent.
+    pub(super) fn focused_agent_group_key(&self) -> Option<String> {
+        let snapshot = self.snapshot.as_deref()?;
+        if snapshot.agent_view_label.is_some() {
+            return None;
+        }
+        let pane_id = snapshot.focused_pane_id.as_deref()?;
+        let agent = snapshot
+            .agents
+            .iter()
+            .find(|agent| agent.pane_id == pane_id)?;
+        Some(
+            AgentGroup::of(
+                self.config.agent_panel_sort,
+                self.config.agent_pinned(&self.active_endpoint_id, pane_id),
+                agent.agent_status,
+                &self.active_endpoint_id,
+                &agent.workspace_id,
+                String::new,
+            )
+            .fold_key(),
+        )
     }
 }

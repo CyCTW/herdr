@@ -2002,3 +2002,240 @@ fn pins_and_folds_survive_a_restart_and_pins_drop_with_their_pane() {
     state.set_snapshot(Box::new(without_pane));
     assert!(state.config.pinned_agents.is_empty());
 }
+
+/// Publish an edited copy of the current snapshot with a matching pane surface.
+fn republish(state: &mut ClientShellState, edit: impl FnOnce(&mut ClientShellSnapshot)) {
+    let mut projected = state.snapshot.as_deref().unwrap().clone();
+    projected.revision += 1;
+    edit(&mut projected);
+    let mut updated_surface = surface();
+    updated_surface.projection_revision = projected.revision;
+    state.set_snapshot(Box::new(projected));
+    state.set_pane_surface(updated_surface);
+}
+
+fn focus_pane(state: &mut ClientShellState, pane_id: &str) {
+    republish(state, |projected| {
+        projected.focused_pane_id = Some(pane_id.into());
+        projected.focused_workspace_id = projected
+            .agents
+            .iter()
+            .find(|agent| agent.pane_id == pane_id)
+            .map(|agent| agent.workspace_id.clone());
+    });
+}
+
+#[test]
+fn keybindings_pin_the_focused_agent_and_fold_its_group() {
+    let mut state = grouping_state(crate::config::AgentPanelSortConfig::Spaces);
+    focus_pane(&mut state, "pane_2");
+    let mut outcome = ClientShellInput::default();
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::ToggleAgentPin),
+        &mut outcome,
+    );
+    assert!(outcome.repaint);
+    assert!(outcome.actions.is_empty(), "pinning stays on the client");
+    assert!(state
+        .config
+        .agent_pinned(&ClientEndpointId::Local, "pane_2"));
+
+    // The focused agent is now pinned, so the fold key is the pinned group's.
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::ToggleAgentGroup),
+        &mut outcome,
+    );
+    assert!(state.config.folded_agent_groups.contains("pinned"));
+
+    focus_pane(&mut state, "pane_1");
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::ToggleAgentGroup),
+        &mut outcome,
+    );
+    assert!(state
+        .config
+        .folded_agent_groups
+        .contains("workspace:local/ws_1"));
+
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::ToggleAgentPin),
+        &mut outcome,
+    );
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::ToggleAgentPin),
+        &mut outcome,
+    );
+    assert!(!state
+        .config
+        .agent_pinned(&ClientEndpointId::Local, "pane_1"));
+}
+
+#[test]
+fn navigator_p_pins_the_selected_agent_and_marks_it() {
+    let mut state = grouping_state(crate::config::AgentPanelSortConfig::Spaces);
+    state.open_navigator_overlay();
+    let Some(ClientShellOverlay::Navigator(navigator)) = state.overlay.as_mut() else {
+        panic!("navigator should open");
+    };
+    navigator.selected = Some(ClientNavigatorTarget::Pane {
+        endpoint_id: ClientEndpointId::Local,
+        pane_id: "pane_3".into(),
+    });
+    let outcome = state.handle_raw_events(vec![RawInputEvent::Key(
+        crossterm::event::KeyEvent::new(KeyCode::Char('p'), KeyModifiers::empty()).into(),
+    )]);
+    assert!(outcome.repaint);
+    assert!(state
+        .config
+        .agent_pinned(&ClientEndpointId::Local, "pane_3"));
+    assert!(
+        matches!(state.overlay, Some(ClientShellOverlay::Navigator(_))),
+        "pinning keeps the navigator open"
+    );
+    let frame = state.compose(140, 40).expect("navigator frame");
+    let text = frame
+        .cells
+        .iter()
+        .map(|cell| cell.symbol.as_str())
+        .collect::<String>();
+    assert!(text.contains("· pinned"), "navigator should mark the pin");
+}
+
+#[test]
+fn agent_menu_moves_a_pin_past_its_listed_neighbor() {
+    let mut state = grouping_state(crate::config::AgentPanelSortConfig::Priority);
+    for pane_id in ["pane_1", "pane_9", "pane_2", "pane_3"] {
+        state
+            .config
+            .toggle_agent_pin(&ClientEndpointId::Local, pane_id);
+    }
+    // pane_9 has no agent, so moving pane_2 up skips it and passes pane_1.
+    assert!(state
+        .pin_neighbor(&ClientEndpointId::Local, "pane_1", false)
+        .is_none());
+    state.open_agent_context_menu(ClientEndpointId::Local, "pane_2".into(), 1, 1);
+    let Some(ClientShellOverlay::ContextMenu(menu)) = state.overlay.as_ref() else {
+        panic!("agent menu should open");
+    };
+    let labels = menu
+        .items()
+        .iter()
+        .map(|item| item.label)
+        .collect::<Vec<_>>();
+    assert_eq!(labels, ["Unpin", "Move pin up", "Move pin down"]);
+    let mut outcome = ClientShellInput::default();
+    state.activate_context_menu_item(1, &mut outcome);
+    assert_eq!(
+        state
+            .config
+            .pinned_agents
+            .iter()
+            .map(|pin| pin.pane_id.as_str())
+            .collect::<Vec<_>>(),
+        ["pane_2", "pane_9", "pane_1", "pane_3"]
+    );
+    agent_body_lines(&mut state, 1);
+    assert_eq!(
+        visible_agent_panes(&state)[..3],
+        ["pane_2", "pane_1", "pane_3"]
+    );
+
+    state.open_agent_context_menu(ClientEndpointId::Local, "pane_3".into(), 1, 1);
+    let Some(ClientShellOverlay::ContextMenu(menu)) = state.overlay.as_ref() else {
+        panic!("agent menu should open");
+    };
+    let labels = menu
+        .items()
+        .iter()
+        .map(|item| item.label)
+        .collect::<Vec<_>>();
+    assert_eq!(labels, ["Unpin", "Move pin up"]);
+}
+
+#[test]
+fn state_age_formats_minutes_hours_and_days_and_marks_late_starts() {
+    use super::super::agent_sidebar::{format_state_age, AgentStatusAge};
+    use std::time::{Duration, Instant};
+
+    let now = Instant::now() + Duration::from_secs(10 * 24 * 3600);
+    let age = |seconds: u64, exact: bool| AgentStatusAge {
+        status: AgentStatus::Blocked,
+        since: now - Duration::from_secs(seconds),
+        exact,
+    };
+    let shown = |age: AgentStatusAge| format_state_age(&age, AgentStatus::Blocked, now);
+    assert_eq!(shown(age(5, true)).as_deref(), Some("<1m"));
+    assert_eq!(shown(age(5, false)), None);
+    assert_eq!(shown(age(4 * 60 + 59, true)).as_deref(), Some("4m"));
+    assert_eq!(shown(age(65 * 60, true)).as_deref(), Some("1h05m"));
+    assert_eq!(
+        shown(age((2 * 24 + 3) * 3600, true)).as_deref(),
+        Some("2d3h")
+    );
+    assert_eq!(shown(age(12 * 60, false)).as_deref(), Some("12m+"));
+    assert_eq!(
+        format_state_age(&age(600, true), AgentStatus::Working, now),
+        None,
+        "an age recorded for another state is stale"
+    );
+    let idle = AgentStatusAge {
+        status: AgentStatus::Idle,
+        ..age(600, true)
+    };
+    assert_eq!(format_state_age(&idle, AgentStatus::Idle, now), None);
+}
+
+#[test]
+fn agent_rows_show_how_long_an_agent_held_its_state() {
+    use std::time::{Duration, Instant};
+
+    let mut state = grouping_state(crate::config::AgentPanelSortConfig::Priority);
+    state.config.agents = crate::config::AgentsSidebarConfig::default();
+    let local = &state.endpoints[0];
+    assert!(local.agent_status_ages_synced);
+    let first_look = local.agent_status_ages["pane_2"];
+    assert_eq!(first_look.status, AgentStatus::Working);
+    assert!(
+        !first_look.exact,
+        "states held before the first look began earlier"
+    );
+
+    // pane_2 has been working for 7 minutes, with a start this client saw.
+    let endpoint = &mut state.endpoints[0];
+    let entry = endpoint.agent_status_ages.get_mut("pane_2").unwrap();
+    entry.since = Instant::now() - Duration::from_secs(7 * 60 + 5);
+    entry.exact = true;
+    let entry = endpoint.agent_status_ages.get_mut("pane_4").unwrap();
+    entry.since = Instant::now() - Duration::from_secs(3 * 60 + 5);
+    let lines = agent_body_lines(&mut state, 8).join("\n");
+    assert!(lines.contains(" 7m "), "lines: {lines}");
+    assert!(lines.contains(" 3m+ "), "lines: {lines}");
+
+    // A state change seen by this client restarts the clock, exactly.
+    republish(&mut state, |projected| {
+        projected
+            .agents
+            .iter_mut()
+            .find(|agent| agent.pane_id == "pane_2")
+            .unwrap()
+            .agent_status = AgentStatus::Blocked;
+    });
+    let changed = state.endpoints[0].agent_status_ages["pane_2"];
+    assert_eq!(changed.status, AgentStatus::Blocked);
+    assert!(changed.exact);
+    let lines = agent_body_lines(&mut state, 8).join("\n");
+    assert!(lines.contains(" <1m "), "lines: {lines}");
+}
+
+#[test]
+fn agent_age_tick_repaints_only_when_a_shown_minute_turns() {
+    use std::time::Duration;
+
+    let mut state = grouping_state(crate::config::AgentPanelSortConfig::Priority);
+    let start = state.endpoints[0].agent_status_ages["pane_2"].since;
+    assert!(!state.tick_agent_ages(start + Duration::from_secs(1)));
+    assert!(!state.tick_agent_ages(start + Duration::from_secs(59)));
+    assert!(state.tick_agent_ages(start + Duration::from_secs(60)));
+    assert!(!state.tick_agent_ages(start + Duration::from_secs(61)));
+    assert!(state.tick_agent_ages(start + Duration::from_secs(121)));
+}

@@ -273,6 +273,36 @@ impl ClientShellState {
         }
     }
 
+    /// Pin or unpin the agent pane selected in the navigator; other rows ignore `p`.
+    fn toggle_navigator_selection_pin(&mut self, outcome: &mut ClientShellInput) {
+        let selected = self.overlay.as_ref().and_then(|overlay| match overlay {
+            ClientShellOverlay::Navigator(navigator) => {
+                let rows = render::client_navigator_rows(
+                    &self.endpoints,
+                    &self.active_endpoint_id,
+                    navigator,
+                );
+                let index =
+                    super::aggregate_navigation::navigator_selected_index(&rows, navigator)?;
+                let row = &rows[index];
+                match &row.target {
+                    ClientNavigatorTarget::Pane {
+                        endpoint_id,
+                        pane_id,
+                    } if row.agent.is_some() => Some((endpoint_id.clone(), pane_id.clone())),
+                    _ => None,
+                }
+            }
+            _ => None,
+        });
+        let Some((endpoint_id, pane_id)) = selected else {
+            return;
+        };
+        self.config.toggle_agent_pin(&endpoint_id, &pane_id);
+        self.persist_chrome_preferences(outcome);
+        outcome.repaint = true;
+    }
+
     pub(super) fn accept_navigator_selection(&mut self, outcome: &mut ClientShellInput) {
         let target = self.overlay.as_ref().and_then(|overlay| match overlay {
             ClientShellOverlay::Navigator(navigator) => {
@@ -751,6 +781,10 @@ impl ClientShellState {
             if code == KeyCode::Char('u') && modifiers.contains(KeyModifiers::CONTROL) {
                 self.move_navigator_selection(-8);
                 outcome.repaint = true;
+                return;
+            }
+            if code == KeyCode::Char('p') && modifiers.is_empty() {
+                self.toggle_navigator_selection_pin(outcome);
                 return;
             }
             if let Some(filter) = match code {

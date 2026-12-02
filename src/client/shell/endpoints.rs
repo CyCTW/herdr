@@ -17,6 +17,10 @@ pub(crate) struct ClientShellEndpoint {
     /// Connection generation that produced `snapshot`. `None` is reserved for local tests.
     pub(crate) snapshot_generation: Option<u64>,
     pub(crate) agent_recency: HashMap<String, u64>,
+    /// When this client saw each agent (by pane) enter its current state.
+    pub(crate) agent_status_ages: HashMap<String, super::agent_sidebar::AgentStatusAge>,
+    /// Whether `agent_status_ages` has seen a snapshot of this endpoint yet.
+    pub(crate) agent_status_ages_synced: bool,
     pub(super) agent_presentation: super::endpoint_agent_state::EndpointAgentPresentation,
     pub(crate) agent_view_projection: Option<ClientEndpointAgentViewProjection>,
     pending_agent_view_projection: Option<ClientEndpointAgentViewProjection>,
@@ -78,6 +82,11 @@ impl ClientShellState {
                 agent_recency: previous
                     .map(|endpoint| endpoint.agent_recency.clone())
                     .unwrap_or_default(),
+                agent_status_ages: previous
+                    .map(|endpoint| endpoint.agent_status_ages.clone())
+                    .unwrap_or_default(),
+                agent_status_ages_synced: previous
+                    .is_some_and(|endpoint| endpoint.agent_status_ages_synced),
                 agent_presentation: previous
                     .map(|endpoint| endpoint.agent_presentation.clone())
                     .unwrap_or_default(),
@@ -634,6 +643,7 @@ impl ClientShellState {
         endpoint.agent_recency = recency;
         endpoint.snapshot_generation = generation;
         endpoint.snapshot = Some(snapshot);
+        endpoint.sync_agent_status_ages(std::time::Instant::now());
         let pending_matches =
             endpoint
                 .pending_agent_view_projection
@@ -741,6 +751,45 @@ pub(super) fn endpoint_status_presentation(
     }
 }
 
+impl ClientShellEndpoint {
+    /// Record the moment each agent's state changed since the last look. Returns
+    /// whether any agent entered a new state.
+    pub(crate) fn sync_agent_status_ages(&mut self, now: std::time::Instant) -> bool {
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return false;
+        };
+        let first_look = !self.agent_status_ages_synced;
+        let mut changed = false;
+        for agent in &snapshot.agents {
+            let previous = self.agent_status_ages.get(&agent.pane_id);
+            if previous.is_some_and(|age| age.status == agent.agent_status) {
+                continue;
+            }
+            // A change seen happen is exact; so is an agent that appears after the
+            // first look. Only states already held at the first look began earlier.
+            let exact = previous.is_some() || !first_look;
+            self.agent_status_ages.insert(
+                agent.pane_id.clone(),
+                super::agent_sidebar::AgentStatusAge {
+                    status: agent.agent_status,
+                    since: now,
+                    exact,
+                },
+            );
+            changed = true;
+        }
+        let before = self.agent_status_ages.len();
+        self.agent_status_ages.retain(|pane_id, _| {
+            snapshot
+                .agents
+                .iter()
+                .any(|agent| &agent.pane_id == pane_id)
+        });
+        self.agent_status_ages_synced = true;
+        changed || self.agent_status_ages.len() != before
+    }
+}
+
 pub(super) fn local_endpoint() -> ClientShellEndpoint {
     ClientShellEndpoint {
         endpoint_id: ClientEndpointId::Local,
@@ -749,6 +798,8 @@ pub(super) fn local_endpoint() -> ClientShellEndpoint {
         snapshot: None,
         snapshot_generation: None,
         agent_recency: HashMap::new(),
+        agent_status_ages: HashMap::new(),
+        agent_status_ages_synced: false,
         agent_presentation: Default::default(),
         agent_view_projection: None,
         pending_agent_view_projection: None,

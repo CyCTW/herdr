@@ -202,6 +202,14 @@ pub(crate) fn keybind_help_groups(
                     "cycle pane previous",
                 ),
                 entry(binding_label(&keybinds.last_pane), "last pane"),
+                entry(
+                    binding_label(&keybinds.toggle_agent_pin),
+                    "pin or unpin agent",
+                ),
+                entry(
+                    binding_label(&keybinds.toggle_agent_group),
+                    "fold or unfold agent group",
+                ),
             ],
         ),
     ];

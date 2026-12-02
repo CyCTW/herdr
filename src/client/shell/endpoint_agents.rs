@@ -209,6 +209,7 @@ fn agent_rows(
                         super::agent_sidebar::agent_row(
                             snapshot,
                             &endpoint.endpoint_id,
+                            Some(&endpoint.agent_status_ages),
                             &agent.pane_id,
                             config,
                             Some(&endpoint.label),

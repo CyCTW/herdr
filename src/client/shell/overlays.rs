@@ -39,6 +39,7 @@ pub(crate) fn render_client_overlay(
     s: &ClientShellSnapshot,
     endpoints: &[ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
+    pins: &[super::agent_sidebar::AgentPin],
     k: &LiveKeybindConfig,
     p: &Palette,
 ) -> Option<OverlayRender> {
@@ -65,7 +66,7 @@ pub(crate) fn render_client_overlay(
         ClientShellOverlay::ConfirmClose(v) => render_confirm_close_overlay(b, v, p),
         ClientShellOverlay::Help(v) => render_help_overlay(b, v, k, p),
         ClientShellOverlay::Navigator(v) => {
-            render_navigator_overlay(b, v, endpoints, active_endpoint_id, p)
+            render_navigator_overlay(b, v, endpoints, active_endpoint_id, pins, p)
         }
         ClientShellOverlay::Settings(v) => {
             settings_overlay::render_settings_overlay(b, v, s.integration_updates_available, p)
@@ -706,6 +707,7 @@ fn render_navigator_overlay(
     n: &ClientNavigatorOverlay,
     endpoints: &[ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
+    pins: &[super::agent_sidebar::AgentPin],
     p: &Palette,
 ) -> Option<OverlayRender> {
     let a = b.area;
@@ -877,7 +879,20 @@ fn render_navigator_overlay(
         let current = if r.current { "◆ " } else { "" };
         let status = r.status.map(status_dot).unwrap_or_default();
         let status_separator = if status.is_empty() { "" } else { " " };
-        let label = format!("{indent}{current}{status}{status_separator}{}", r.label);
+        let pinned = match &r.target {
+            ClientNavigatorTarget::Pane {
+                endpoint_id,
+                pane_id,
+            } => pins
+                .iter()
+                .any(|pin| &pin.endpoint_id == endpoint_id && &pin.pane_id == pane_id),
+            _ => false,
+        };
+        let label = format!(
+            "{indent}{current}{status}{status_separator}{}{}",
+            r.label,
+            if pinned { " · pinned" } else { "" }
+        );
         let st = if r.status.is_none() {
             st.add_modifier(Modifier::BOLD)
         } else {
@@ -1029,7 +1044,7 @@ fn render_navigator_overlay(
         if n.search_focused {
             " search type · move ↑↓/ctrl+n/p · open enter · back esc"
         } else {
-            " ↑↓/j/k rows · ←→ workspace · / search · a/b/w/i/d filter · enter open · esc close"
+            " ↑↓/j/k rows · ←→ workspace · / search · a/b/w/i/d filter · p pin · enter open · esc close"
         },
         Style::default().fg(p.overlay0).bg(p.panel_bg),
     );

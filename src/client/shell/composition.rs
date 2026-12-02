@@ -668,6 +668,7 @@ impl ClientShellState {
                     snapshot,
                     &self.endpoints,
                     &self.active_endpoint_id,
+                    &self.config.pinned_agents,
                     &self.config.keybinds,
                     &self.config.palette,
                 )?;

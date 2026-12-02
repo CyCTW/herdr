@@ -532,6 +532,8 @@ pub(super) enum ClientContextMenuAction {
     ToggleRightClickPassthrough,
     ClosePane,
     TogglePin,
+    MovePinUp,
+    MovePinDown,
 }
 
 #[derive(Debug)]
@@ -559,6 +561,8 @@ pub(super) enum ClientContextMenuTarget {
         endpoint_id: ClientEndpointId,
         pane_id: String,
         pinned: bool,
+        can_move_up: bool,
+        can_move_down: bool,
     },
 }
 
@@ -896,6 +900,8 @@ pub(crate) struct ClientShellState {
     pub(super) remote_collapsed_groups: HashMap<ClientEndpointId, HashSet<String>>,
     pub(super) workspace_scroll: usize,
     pub(super) agent_scroll: usize,
+    /// When the next shown agent state age turns over a minute.
+    pub(super) agent_age_repaint_at: Option<std::time::Instant>,
     pub(super) pending_agent_reveal: Option<(ClientEndpointId, String)>,
     pub(super) tab_scroll: usize,
     pub(super) mobile_switcher_scroll: usize,
@@ -1088,6 +1094,7 @@ impl ClientShellState {
             remote_collapsed_groups,
             workspace_scroll: 0,
             agent_scroll: 0,
+            agent_age_repaint_at: None,
             pending_agent_reveal: None,
             tab_scroll: 0,
             mobile_switcher_scroll: 0,
@@ -1935,6 +1942,33 @@ impl ClientShellState {
         }
         let frame = super::status_spinner_frame_at(now);
         super::STATUS_SPINNER_FRAME.swap(frame, std::sync::atomic::Ordering::Relaxed) != frame
+    }
+
+    /// Keep agent state ages current. Returns whether a shown age changed: an agent
+    /// entered a new state, or a shown age reached its next minute.
+    pub(crate) fn tick_agent_ages(&mut self, now: std::time::Instant) -> bool {
+        let mut repaint = false;
+        for endpoint in &mut self.endpoints {
+            repaint |= endpoint.sync_agent_status_ages(now);
+        }
+        if self.agent_age_repaint_at.is_some_and(|at| now >= at) {
+            repaint = true;
+        }
+        if repaint || self.agent_age_repaint_at.is_none() {
+            self.agent_age_repaint_at = self
+                .endpoints
+                .iter()
+                .flat_map(|endpoint| endpoint.agent_status_ages.values())
+                .filter(|age| super::agent_sidebar::state_age_shown(age.status))
+                .map(|age| {
+                    let minute = std::time::Duration::from_secs(60);
+                    let elapsed = now.saturating_duration_since(age.since);
+                    let next = (elapsed.as_secs() / 60 + 1) as u32;
+                    age.since + minute * next
+                })
+                .min();
+        }
+        repaint
     }
 
     pub(crate) fn timer_delay(&self, now: std::time::Instant) -> std::time::Duration {

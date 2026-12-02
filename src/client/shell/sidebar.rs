@@ -437,6 +437,11 @@ pub(crate) fn render_sidebar(
         detail_area,
         snapshot,
         state.active_endpoint_id,
+        state
+            .endpoints
+            .iter()
+            .find(|endpoint| &endpoint.endpoint_id == state.active_endpoint_id)
+            .map(|endpoint| &endpoint.agent_status_ages),
         config,
         state.agent_scroll,
         hits,

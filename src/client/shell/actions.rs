@@ -48,6 +48,22 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return;
                 }
+                if action == crate::input::KeybindAction::ToggleAgentPin {
+                    if let Some((endpoint_id, pane_id)) = self.focused_agent_pane() {
+                        self.config.toggle_agent_pin(&endpoint_id, &pane_id);
+                        self.persist_chrome_preferences(outcome);
+                        outcome.repaint = true;
+                    }
+                    return;
+                }
+                if action == crate::input::KeybindAction::ToggleAgentGroup {
+                    if let Some(key) = self.focused_agent_group_key() {
+                        self.config.toggle_agent_group_fold(&key);
+                        self.persist_chrome_preferences(outcome);
+                        outcome.repaint = true;
+                    }
+                    return;
+                }
                 if action == crate::input::KeybindAction::Help {
                     self.overlay = Some(ClientShellOverlay::Help(ClientHelpOverlay {
                         query: TextEditor::default(),
@@ -932,6 +948,7 @@ impl ClientShellState {
                     let rows = super::agent_sidebar::agent_rows(
                         snapshot,
                         &self.active_endpoint_id,
+                        None,
                         &self.config,
                         None,
                     );
