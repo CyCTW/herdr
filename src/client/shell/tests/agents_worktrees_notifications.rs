@@ -2239,3 +2239,30 @@ fn agent_age_tick_repaints_only_when_a_shown_minute_turns() {
     assert!(!state.tick_agent_ages(start + Duration::from_secs(61)));
     assert!(state.tick_agent_ages(start + Duration::from_secs(121)));
 }
+
+#[test]
+fn group_gap_spaces_agent_groups_apart_and_keeps_clicks_aligned() {
+    let mut state = grouping_state(crate::config::AgentPanelSortConfig::Priority);
+    state.config.agents.group_gap = 2;
+    state.config.agents.row_gap = 1;
+    let lines = agent_body_lines(&mut state, 12);
+    assert_eq!(lines[0], " ▾ working 2", "lines: {lines:?}");
+    assert!(lines[1].is_empty(), "row_gap still applies: {lines:?}");
+    assert!(lines[2].contains("busy-two"), "lines: {lines:?}");
+    assert!(lines[4].contains("busy-one"), "lines: {lines:?}");
+    assert!(
+        lines[5..8].iter().all(String::is_empty),
+        "row_gap plus group_gap above the next heading: {lines:?}"
+    );
+    assert_eq!(lines[8], " ▾ idle 2", "lines: {lines:?}");
+    assert!(lines[10].contains("idle-one"), "lines: {lines:?}");
+
+    let body_y = state.hits.agent_body.y;
+    let (idle_heading, key) = state.hits.agent_groups[1].clone();
+    assert_eq!(key, "status:idle");
+    assert_eq!(
+        idle_heading.y,
+        body_y + 8,
+        "the heading hit follows the gap"
+    );
+}

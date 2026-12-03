@@ -133,6 +133,7 @@ impl ClientShellState {
         else {
             return;
         };
+        let gaps = super::agent_sidebar::agent_list_gaps(&list.items, &self.config);
         let items = list.items;
         let heights = items
             .iter()
@@ -142,10 +143,6 @@ impl ClientShellState {
                     .min(u16::MAX as usize) as u16
             })
             .collect::<Vec<_>>();
-        let mut gaps = vec![self.config.agents.row_gap; items.len()];
-        if let Some(last) = gaps.last_mut() {
-            *last = 0;
-        }
         self.agent_scroll = super::scroll::list_scroll_start_to_reveal(
             &heights,
             &gaps,

@@ -431,6 +431,8 @@ pub struct AgentsSidebarConfig {
     #[serde(default, deserialize_with = "deserialize_rows_by_agent")]
     pub rows_by_agent: BTreeMap<String, AgentSidebarRows>,
     pub row_gap: u16,
+    /// Extra blank rows above each agent panel group heading after the first.
+    pub group_gap: u16,
 }
 
 impl AgentsSidebarConfig {
@@ -456,6 +458,7 @@ impl Default for AgentsSidebarConfig {
             ],
             rows_by_agent: BTreeMap::new(),
             row_gap: DEFAULT_SIDEBAR_ROW_GAP,
+            group_gap: 0,
         }
     }
 }
@@ -509,6 +512,7 @@ mod tests {
         );
         assert!(config.agents.rows_by_agent.is_empty());
         assert_eq!(config.agents.row_gap, 0);
+        assert_eq!(config.agents.group_gap, 0);
         assert_eq!(
             config.spaces.rows,
             vec![
@@ -526,6 +530,7 @@ mod tests {
 [ui.sidebar.agents]
 rows = [["state_icon", "workspace"], ["state_text", "agent", "$summary"], ["terminal_title", "terminal_title_stripped", "$terminal_title"]]
 row_gap = 1
+group_gap = 2
 
 [ui.sidebar.agents.rows_by_agent]
 claude = [["terminal_title_stripped"], ["agent", "$model"]]
@@ -564,6 +569,7 @@ row_gap = 3
             ]
         );
         assert_eq!(config.ui.sidebar.agents.row_gap, 1);
+        assert_eq!(config.ui.sidebar.agents.group_gap, 2);
         assert_eq!(
             config.ui.sidebar.spaces.rows[1],
             vec![SpaceSidebarToken::Custom("jj_status".into())]

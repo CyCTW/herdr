@@ -578,16 +578,34 @@ pub(super) fn render_agent_panel_header(
     true
 }
 
-pub(super) fn render_agent_list<T>(
+/// Blank rows after each list item: `row_gap` between items, plus `group_gap`
+/// above every heading but the first, and none after the last item.
+pub(super) fn agent_list_gaps<T>(
+    items: &[AgentListItem<'_, T>],
+    config: &ClientShellConfig,
+) -> Vec<u16> {
+    (0..items.len())
+        .map(|index| match items.get(index + 1) {
+            None => 0,
+            Some(AgentListItem::Heading { .. }) => config
+                .agents
+                .row_gap
+                .saturating_add(config.agents.group_gap),
+            Some(AgentListItem::Agent(_)) => config.agents.row_gap,
+        })
+        .collect()
+}
+
+pub(super) fn render_agent_list<'a, R>(
     buffer: &mut Buffer,
     area: Rect,
-    rows: &[T],
+    rows: &[AgentListItem<'a, R>],
     empty_message: Option<&str>,
     config: &ClientShellConfig,
     agent_scroll: &mut usize,
     hits: &mut ShellHitMap,
-    row_lines: impl Fn(&T) -> usize,
-    mut render_row: impl FnMut(&mut Buffer, Rect, &T, &mut ShellHitMap),
+    row_lines: impl Fn(&AgentListItem<'a, R>) -> usize,
+    mut render_row: impl FnMut(&mut Buffer, Rect, &AgentListItem<'a, R>, &mut ShellHitMap),
 ) {
     let body = Rect::new(
         area.x,
@@ -617,17 +635,7 @@ pub(super) fn render_agent_list<T>(
         .iter()
         .map(|row| row_lines(row).max(1).min(u16::MAX as usize) as u16)
         .collect::<Vec<_>>();
-    let gaps = rows
-        .iter()
-        .enumerate()
-        .map(|(index, _)| {
-            if index + 1 < rows.len() {
-                config.agents.row_gap
-            } else {
-                0
-            }
-        })
-        .collect::<Vec<_>>();
+    let gaps = agent_list_gaps(rows, config);
     let metrics =
         super::scroll::list_scroll_metrics(&row_heights, &gaps, body.height, *agent_scroll);
     hits.agent_max_scroll = metrics.max_offset_from_bottom;
@@ -645,13 +653,7 @@ pub(super) fn render_agent_list<T>(
         }
         let rect = Rect::new(body.x, y, content_width, height);
         render_row(buffer, rect, row, hits);
-        y = y
-            .saturating_add(height)
-            .saturating_add(if index + 1 < rows.len() {
-                config.agents.row_gap
-            } else {
-                0
-            });
+        y = y.saturating_add(height).saturating_add(gaps[index]);
     }
 
     if show_scrollbar {
