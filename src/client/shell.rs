@@ -175,9 +175,43 @@ fn pane_surface_topology_signature(surface: &PaneSurfaceFrame) -> u64 {
     hash
 }
 
-fn status_icon(
+/// The status icon settings in effect: a preset plus per-state overrides.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StatusIndicators<'a> {
+    pub(crate) style: crate::config::StatusIndicatorStyle,
+    pub(crate) icons: &'a crate::config::StatusIconsConfig,
+}
+
+impl StatusIndicators<'_> {
+    /// How many frames a state cycles through; more than one means it animates.
+    pub(crate) fn frame_count(self, status: crate::api::schema::AgentStatus) -> usize {
+        match self.icons.frames(status) {
+            Some(frames) => frames.len(),
+            None if self.style == crate::config::StatusIndicatorStyle::Spinner
+                && status == crate::api::schema::AgentStatus::Working =>
+            {
+                STATUS_SPINNER_FRAMES.len()
+            }
+            None => 1,
+        }
+    }
+}
+
+fn status_icon<'a>(
+    status: crate::api::schema::AgentStatus,
+    indicators: StatusIndicators<'a>,
+) -> &'a str {
+    let frame = STATUS_ICON_FRAME.load(std::sync::atomic::Ordering::Relaxed);
+    match indicators.icons.frames(status) {
+        Some(frames) => &frames[frame % frames.len()],
+        None => preset_status_icon(status, indicators.style, frame),
+    }
+}
+
+fn preset_status_icon(
     status: crate::api::schema::AgentStatus,
     style: crate::config::StatusIndicatorStyle,
+    frame: usize,
 ) -> &'static str {
     use crate::api::schema::AgentStatus;
     use crate::config::StatusIndicatorStyle;
@@ -189,8 +223,7 @@ fn status_icon(
         (StatusIndicatorStyle::Dots, AgentStatus::Idle) => "○",
         (StatusIndicatorStyle::Dots, AgentStatus::Unknown) => "·",
         (StatusIndicatorStyle::Spinner, AgentStatus::Working) => {
-            STATUS_SPINNER_FRAMES[STATUS_SPINNER_FRAME.load(std::sync::atomic::Ordering::Relaxed)
-                % STATUS_SPINNER_FRAMES.len()]
+            STATUS_SPINNER_FRAMES[frame % STATUS_SPINNER_FRAMES.len()]
         }
         (StatusIndicatorStyle::Symbols, AgentStatus::Working) => "◐",
         (StatusIndicatorStyle::Symbols | StatusIndicatorStyle::Spinner, AgentStatus::Blocked) => {
@@ -206,23 +239,20 @@ fn status_icon(
 
 /// Braille frames drawn for working agents with `status_indicators = "spinner"`.
 const STATUS_SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-/// Time each spinner frame stays on screen.
-const STATUS_SPINNER_FRAME_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
-/// Frame currently drawn by every working-status spinner, advanced by the client timer.
-static STATUS_SPINNER_FRAME: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-/// Start of the spinner clock, fixed at the first frame request.
-static STATUS_SPINNER_EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+/// Frames elapsed on the status icon clock, advanced by the client timer. Each
+/// animated state shows frame `count % its frame count`, so all animations share it.
+static STATUS_ICON_FRAME: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Start of the status icon clock, fixed at the first frame request.
+static STATUS_ICON_EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
-fn status_spinner_frame_at(now: std::time::Instant) -> usize {
-    let epoch = *STATUS_SPINNER_EPOCH.get_or_init(|| now);
+fn status_icon_frame_at(now: std::time::Instant, interval: std::time::Duration) -> usize {
+    let epoch = *STATUS_ICON_EPOCH.get_or_init(|| now);
     let elapsed = now.saturating_duration_since(epoch).as_millis();
-    let frame = elapsed / STATUS_SPINNER_FRAME_INTERVAL.as_millis();
-    (frame % STATUS_SPINNER_FRAMES.len() as u128) as usize
+    (elapsed / interval.as_millis().max(1)) as usize
 }
 
 fn status_dot(status: crate::api::schema::AgentStatus) -> &'static str {
-    status_icon(status, crate::config::StatusIndicatorStyle::Dots)
+    preset_status_icon(status, crate::config::StatusIndicatorStyle::Dots, 0)
 }
 
 fn status_priority(status: crate::api::schema::AgentStatus) -> u8 {

@@ -29,6 +29,7 @@ pub(crate) struct ClientShellConfig {
     /// Fold keys of agent panel groups shown as headings only. Saved per client.
     pub(super) folded_agent_groups: HashSet<String>,
     pub(super) status_indicators: crate::config::StatusIndicatorStyle,
+    pub(super) status_icons: crate::config::StatusIconsConfig,
     pub(super) sound_enabled: bool,
     pub(super) toast_delivery: crate::config::ToastDelivery,
     pub(super) toast_delay_seconds: u64,
@@ -1915,15 +1916,13 @@ impl ClientShellState {
         false
     }
 
-    /// Advance the working-status spinner. Returns whether the visible frame changed.
+    /// Advance animated status icons. Returns whether the visible frame changed.
     ///
-    /// Repaints happen only while the spinner style is selected and some agent on a
-    /// known endpoint is working, so idle sessions keep their quiet redraw cadence.
+    /// Repaints happen only while some agent on a known endpoint is in a state whose
+    /// icon has more than one frame, so still sessions keep their quiet redraw cadence.
     pub(crate) fn tick_status_spinner(&mut self, now: std::time::Instant) -> bool {
-        if self.config.status_indicators != crate::config::StatusIndicatorStyle::Spinner {
-            return false;
-        }
-        let working = self
+        let indicators = self.config.indicators();
+        let animated = self
             .snapshot
             .iter()
             .chain(
@@ -1935,13 +1934,13 @@ impl ClientShellState {
                 snapshot
                     .agents
                     .iter()
-                    .any(|agent| agent.agent_status == crate::api::schema::AgentStatus::Working)
+                    .any(|agent| indicators.frame_count(agent.agent_status) > 1)
             });
-        if !working {
+        if !animated {
             return false;
         }
-        let frame = super::status_spinner_frame_at(now);
-        super::STATUS_SPINNER_FRAME.swap(frame, std::sync::atomic::Ordering::Relaxed) != frame
+        let frame = super::status_icon_frame_at(now, self.config.status_icons.interval());
+        super::STATUS_ICON_FRAME.swap(frame, std::sync::atomic::Ordering::Relaxed) != frame
     }
 
     /// Keep agent state ages current. Returns whether a shown age changed: an agent

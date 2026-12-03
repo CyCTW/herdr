@@ -127,6 +127,112 @@ impl StatusIndicatorStyle {
     }
 }
 
+/// Fastest animation the client can draw: its timer wakes at least every 100 ms.
+pub const MIN_STATUS_ICON_INTERVAL_MS: u64 = 100;
+pub const MAX_STATUS_ICON_INTERVAL_MS: u64 = 10_000;
+const MAX_STATUS_ICON_FRAMES: usize = 64;
+
+/// Per-state agent status icons that override `status_indicators`. A state given a
+/// list of frames animates; a single string stays still; a state left out keeps the
+/// preset's icon.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct StatusIconsConfig {
+    #[serde(
+        deserialize_with = "deserialize_status_icon_frames",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub working: Option<Vec<String>>,
+    #[serde(
+        deserialize_with = "deserialize_status_icon_frames",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub blocked: Option<Vec<String>>,
+    #[serde(
+        deserialize_with = "deserialize_status_icon_frames",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub done: Option<Vec<String>>,
+    #[serde(
+        deserialize_with = "deserialize_status_icon_frames",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub idle: Option<Vec<String>>,
+    #[serde(
+        deserialize_with = "deserialize_status_icon_frames",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub unknown: Option<Vec<String>>,
+    /// Time each animation frame stays on screen, in milliseconds. Default: 100.
+    pub interval_ms: u64,
+}
+
+impl Default for StatusIconsConfig {
+    fn default() -> Self {
+        Self {
+            working: None,
+            blocked: None,
+            done: None,
+            idle: None,
+            unknown: None,
+            interval_ms: MIN_STATUS_ICON_INTERVAL_MS,
+        }
+    }
+}
+
+impl StatusIconsConfig {
+    /// The frames configured for a state, if any.
+    pub fn frames(&self, status: crate::api::schema::AgentStatus) -> Option<&[String]> {
+        use crate::api::schema::AgentStatus;
+        match status {
+            AgentStatus::Working => self.working.as_deref(),
+            AgentStatus::Blocked => self.blocked.as_deref(),
+            AgentStatus::Done => self.done.as_deref(),
+            AgentStatus::Idle => self.idle.as_deref(),
+            AgentStatus::Unknown => self.unknown.as_deref(),
+        }
+    }
+
+    /// Frame interval clamped to what the client timer can draw.
+    pub fn interval(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(
+            self.interval_ms
+                .clamp(MIN_STATUS_ICON_INTERVAL_MS, MAX_STATUS_ICON_INTERVAL_MS),
+        )
+    }
+}
+
+/// Accept `"✓"` or `["⠋", "⠙"]`. Empty values mean "keep the preset". Frames are
+/// right-padded to the widest one so an animated icon never shifts the row.
+fn deserialize_status_icon_frames<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use unicode_width::UnicodeWidthStr;
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Frames {
+        One(String),
+        Many(Vec<String>),
+    }
+    let mut frames = match Frames::deserialize(deserializer)? {
+        Frames::One(frame) => vec![frame],
+        Frames::Many(frames) => frames,
+    };
+    frames.retain(|frame| !frame.is_empty());
+    frames.truncate(MAX_STATUS_ICON_FRAMES);
+    if frames.is_empty() {
+        return Ok(None);
+    }
+    let width = frames.iter().map(|frame| frame.width()).max().unwrap_or(0);
+    for frame in &mut frames {
+        let pad = width - frame.width();
+        frame.extend(std::iter::repeat_n(' ', pad));
+    }
+    Ok(Some(frames))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HostCursorModeConfig {
@@ -1012,6 +1118,8 @@ pub struct UiConfig {
     _legacy_agent_panel_scope: Option<LegacyAgentPanelScopeConfig>,
     /// Agent status indicator style. Saved values are "dots", "symbols" or "spinner". Default: "dots".
     pub status_indicators: StatusIndicatorStyle,
+    /// Custom per-state status icons and animations, layered over `status_indicators`.
+    pub status_icons: StatusIconsConfig,
     /// Expanded sidebar row composition.
     pub sidebar: SidebarConfig,
     /// Accent color for highlights, borders, and navigation UI.
@@ -1242,6 +1350,7 @@ impl Default for UiConfig {
             agent_panel_sort: AgentPanelSortConfig::Spaces,
             _legacy_agent_panel_scope: None,
             status_indicators: StatusIndicatorStyle::Dots,
+            status_icons: StatusIconsConfig::default(),
             sidebar: SidebarConfig::default(),
             accent: "cyan".into(),
             toast: ToastConfig::default(),
@@ -1506,6 +1615,44 @@ status_indicators = "symbols"
         )
         .unwrap();
         assert_eq!(config.ui.status_indicators, StatusIndicatorStyle::Symbols);
+    }
+
+    #[test]
+    fn status_icons_accept_a_string_or_frames_and_pad_frames_to_one_width() {
+        use crate::api::schema::AgentStatus;
+
+        let config: Config = toml::from_str(
+            r#"
+[ui.status_icons]
+working = ["◐", "◓", "◑", "◒"]
+blocked = ["!!", "!", ""]
+done = "✓"
+idle = []
+interval_ms = 20
+"#,
+        )
+        .unwrap();
+        let icons = &config.ui.status_icons;
+        assert_eq!(
+            icons.frames(AgentStatus::Working).unwrap(),
+            ["◐", "◓", "◑", "◒"]
+        );
+        assert_eq!(icons.frames(AgentStatus::Blocked).unwrap(), ["!!", "! "]);
+        assert_eq!(icons.frames(AgentStatus::Done).unwrap(), ["✓"]);
+        assert_eq!(
+            icons.frames(AgentStatus::Idle),
+            None,
+            "empty keeps the preset"
+        );
+        assert_eq!(icons.frames(AgentStatus::Unknown), None);
+        assert_eq!(
+            icons.interval(),
+            std::time::Duration::from_millis(MIN_STATUS_ICON_INTERVAL_MS)
+        );
+        assert_eq!(
+            Config::default().ui.status_icons,
+            StatusIconsConfig::default()
+        );
     }
 
     #[test]

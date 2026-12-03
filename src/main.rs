@@ -342,6 +342,15 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # distinct static glyphs for blocked, working, done, idle, and unknown states; "spinner"
 # uses the same glyphs but animates the working state.
 # status_indicators = "dots"
+# Per-state icons layered over status_indicators. A list of frames animates; a string
+# stays still; a state left out keeps the preset. Prefer single-cell symbols.
+# [ui.status_icons]
+# working = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+# blocked = ["!", " "]
+# done = "✓"
+# idle = "○"
+# unknown = "·"
+# interval_ms = 100      # time per frame, 100-10000
 
 # Accent color for highlights, borders, and navigation UI.
 # Accepts: hex (#89b4fa), named colors (cyan, blue, magenta), or rgb(r,g,b)

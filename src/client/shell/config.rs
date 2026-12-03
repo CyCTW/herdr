@@ -129,6 +129,14 @@ impl ClientShellState {
 }
 
 impl ClientShellConfig {
+    /// The status icon preset with its per-state overrides.
+    pub(crate) fn indicators(&self) -> super::StatusIndicators<'_> {
+        super::StatusIndicators {
+            style: self.status_indicators,
+            icons: &self.status_icons,
+        }
+    }
+
     pub(crate) fn from_config(config: &Config) -> Self {
         let theme_runtime = crate::app::client_theme_runtime_from_config(config);
         Self {
@@ -146,6 +154,7 @@ impl ClientShellConfig {
             pinned_agents: Vec::new(),
             folded_agent_groups: HashSet::new(),
             status_indicators: config.ui.status_indicators,
+            status_icons: config.ui.status_icons.clone(),
             sound_enabled: config.ui.sound.enabled,
             toast_delivery: config.ui.toast.delivery,
             toast_delay_seconds: config.ui.toast.delay_seconds,
@@ -373,6 +382,7 @@ impl ClientShellConfig {
                 self.agents = ui.sidebar.agents.clone();
                 self.agent_panel_sort = ui.agent_panel_sort;
                 self.status_indicators = ui.status_indicators;
+                self.status_icons = ui.status_icons.clone();
                 self.sound_enabled = ui.sound.enabled;
                 self.toast_delivery = ui.toast.delivery;
                 self.toast_delay_seconds = ui.toast.delay_seconds;

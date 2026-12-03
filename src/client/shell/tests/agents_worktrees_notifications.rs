@@ -1688,11 +1688,12 @@ fn spinner_status_indicator_animates_only_working_agents() {
     use crate::config::StatusIndicatorStyle;
     use std::time::{Duration, Instant};
 
+    let interval = Duration::from_millis(100);
     let start = Instant::now();
-    let first = super::super::status_spinner_frame_at(start);
+    let first = super::super::status_icon_frame_at(start, interval);
     assert_eq!(
-        super::super::status_spinner_frame_at(start + super::super::STATUS_SPINNER_FRAME_INTERVAL),
-        (first + 1) % super::super::STATUS_SPINNER_FRAMES.len()
+        super::super::status_icon_frame_at(start + interval, interval),
+        first + 1
     );
 
     let mut projected = snapshot();
@@ -1726,19 +1727,19 @@ fn spinner_status_indicator_animates_only_working_agents() {
         !state.tick_status_spinner(tick),
         "same frame must not repaint"
     );
-    assert!(state.tick_status_spinner(tick + super::super::STATUS_SPINNER_FRAME_INTERVAL));
-    let frame =
-        super::super::status_spinner_frame_at(tick + super::super::STATUS_SPINNER_FRAME_INTERVAL);
+    assert!(state.tick_status_spinner(tick + interval));
+    let frame = super::super::status_icon_frame_at(tick + interval, interval);
+    let indicators = state.config.indicators();
     assert_eq!(
-        super::super::status_icon(AgentStatus::Working, StatusIndicatorStyle::Spinner),
-        super::super::STATUS_SPINNER_FRAMES[frame]
+        super::super::status_icon(AgentStatus::Working, indicators),
+        super::super::STATUS_SPINNER_FRAMES[frame % super::super::STATUS_SPINNER_FRAMES.len()]
     );
     assert_eq!(
-        super::super::status_icon(AgentStatus::Blocked, StatusIndicatorStyle::Spinner),
+        super::super::status_icon(AgentStatus::Blocked, indicators),
         "×"
     );
     assert_eq!(
-        super::super::status_icon(AgentStatus::Done, StatusIndicatorStyle::Spinner),
+        super::super::status_icon(AgentStatus::Done, indicators),
         "✓"
     );
 
@@ -2265,4 +2266,78 @@ fn group_gap_spaces_agent_groups_apart_and_keeps_clicks_aligned() {
         body_y + 8,
         "the heading hit follows the gap"
     );
+}
+
+#[test]
+fn custom_status_icons_override_the_preset_and_animate_any_state() {
+    use std::time::Duration;
+
+    let mut config = Config::default();
+    config.ui.status_icons = toml::from_str(
+        r#"
+blocked = ["!", " "]
+idle = "~"
+interval_ms = 500
+"#,
+    )
+    .unwrap();
+    config.ui.sidebar.agents.rows = vec![vec![
+        crate::config::AgentSidebarToken::StateIcon,
+        crate::config::AgentSidebarToken::Agent,
+    ]];
+    let mut projected = snapshot();
+    for pane_id in ["pane_2", "pane_3"] {
+        let mut pane = projected.panes[0].clone();
+        pane.pane_id = pane_id.into();
+        pane.focused = false;
+        projected.panes.push(pane);
+    }
+    projected.agents = vec![
+        grouping_worker("pane_1", "ws_1", "stuck", AgentStatus::Blocked, 1),
+        grouping_worker("pane_2", "ws_1", "finished", AgentStatus::Done, 2),
+        grouping_worker("pane_3", "ws_1", "resting", AgentStatus::Idle, 3),
+    ];
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    state.set_snapshot(Box::new(projected));
+    state.set_pane_surface(surface());
+
+    let indicators = state.config.indicators();
+    assert_eq!(indicators.frame_count(AgentStatus::Blocked), 2);
+    assert_eq!(indicators.frame_count(AgentStatus::Idle), 1);
+    assert_eq!(
+        indicators.frame_count(AgentStatus::Working),
+        1,
+        "the dots preset does not animate working"
+    );
+
+    // Blocked animates under the dots preset, on the configured interval.
+    let tick = std::time::Instant::now() + Duration::from_secs(5);
+    let frame_at = |at| super::super::status_icon_frame_at(at, Duration::from_millis(500));
+    let mut at = tick;
+    while frame_at(at) % 2 != 0 {
+        at += Duration::from_millis(100);
+    }
+    state.tick_status_spinner(at);
+    let lines = agent_body_lines(&mut state, 8).join("\n");
+    assert!(lines.contains("! stuck"), "lines: {lines}");
+    assert!(lines.contains("~ resting"), "static override: {lines}");
+    assert!(
+        lines.contains("~ finished"),
+        "a seen done agent shows as idle, with the idle icon: {lines}"
+    );
+
+    while frame_at(at) % 2 != 1 {
+        at += Duration::from_millis(100);
+    }
+    assert!(state.tick_status_spinner(at));
+    let lines = agent_body_lines(&mut state, 8).join("\n");
+    assert!(lines.contains("  stuck"), "second blank frame: {lines}");
+    assert!(!lines.contains("! stuck"), "lines: {lines}");
+
+    // Nothing animated in view: no repaints.
+    let mut quiet = state.snapshot.as_deref().unwrap().clone();
+    quiet.revision += 1;
+    quiet.agents[0].agent_status = AgentStatus::Done;
+    state.set_snapshot(Box::new(quiet));
+    assert!(!state.tick_status_spinner(at + Duration::from_secs(3)));
 }
